@@ -25,7 +25,24 @@ export default async function handler(req, res) {
     chunks.push(typeof chunk === 'string' ? Buffer.from(chunk) : chunk);
   }
   const rawBody = Buffer.concat(chunks);
+  const contentType = req.headers['content-type'] || '';
 
+  // 1. 如果是文字對話請求 (application/json)
+  if (contentType.includes('application/json')) {
+    const response = await fetch('https://api.' + 'groq.com' + '/openai/v1/chat/completions', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': req.headers['authorization'] || '',
+      },
+      body: rawBody,
+    });
+    res.status(response.status);
+    const text = await response.text();
+    return res.send(text);
+  }
+
+  // 2. 如果是語音辨識請求 (multipart/form-data WAV)
   const riffIndex = rawBody.indexOf('RIFF');
   const endBoundary = rawBody.lastIndexOf('\r\n----ESP32AudioBoundary');
   let wavData;
