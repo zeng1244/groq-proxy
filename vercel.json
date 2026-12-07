@@ -1,5 +1,5 @@
 {
   "rewrites": [
-    { "source": "/(.*)", "destination": "https://api.groq.com/$1" }
+    { "source": "/(.*)", "destination": "/api/proxy" }
   ]
 }
