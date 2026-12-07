@@ -1,5 +1,24 @@
 export const config = { api: { bodyParser: false } };
 
+function buildStandardWav(pcmBuffer) {
+  const header = Buffer.alloc(44);
+  const dataLen = pcmBuffer.length;
+  header.write('RIFF', 0);
+  header.writeUInt32LE(dataLen + 36, 4);
+  header.write('WAVE', 8);
+  header.write('fmt ', 12);
+  header.writeUInt32LE(16, 16);
+  header.writeUInt16LE(1, 20);
+  header.writeUInt16LE(2, 22);
+  header.writeUInt32LE(16000, 24);
+  header.writeUInt32LE(64000, 28);
+  header.writeUInt16LE(4, 32);
+  header.writeUInt16LE(16, 34);
+  header.write('data', 36);
+  header.writeUInt32LE(dataLen, 40);
+  return Buffer.concat([header, pcmBuffer]);
+}
+
 export default async function handler(req, res) {
   const chunks = [];
   for await (const chunk of req) {
@@ -7,12 +26,15 @@ export default async function handler(req, res) {
   }
   const rawBody = Buffer.concat(chunks);
 
-  // 從原始請求中精準提取 RIFF WAV 音頻檔本體
   const riffIndex = rawBody.indexOf('RIFF');
   const endBoundary = rawBody.lastIndexOf('\r\n----ESP32AudioBoundary');
-  const wavData = (riffIndex !== -1 && endBoundary > riffIndex)
-    ? rawBody.subarray(riffIndex, endBoundary)
-    : rawBody;
+  let wavData;
+  if (riffIndex !== -1 && endBoundary > riffIndex + 44) {
+    const pcmData = rawBody.subarray(riffIndex + 44, endBoundary);
+    wavData = buildStandardWav(pcmData);
+  } else {
+    wavData = buildStandardWav(rawBody);
+  }
 
   const form = new FormData();
   form.append('model', 'whisper-large-v3-turbo');
