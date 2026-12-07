@@ -5,12 +5,21 @@ export default async function handler(req, res) {
   delete headers['x-forwarded-for'];
   delete headers['x-real-ip'];
   delete headers['x-vercel-ip-country'];
+  delete headers['content-length'];
+
+  let bodyBuf = undefined;
+  if (req.method !== 'GET' && req.method !== 'HEAD') {
+    const chunks = [];
+    for await (const chunk of req) {
+      chunks.push(typeof chunk === 'string' ? Buffer.from(chunk) : chunk);
+    }
+    bodyBuf = Buffer.concat(chunks);
+  }
 
   const response = await fetch(url, {
     method: req.method,
     headers: headers,
-    body: req.method !== 'GET' && req.method !== 'HEAD' ? req : undefined,
-    duplex: 'half'
+    body: bodyBuf,
   });
 
   res.status(response.status);
