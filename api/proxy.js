@@ -55,6 +55,8 @@ export default async function handler(req, res) {
 
   const form = new FormData();
   form.append('model', 'whisper-large-v3-turbo');
+  form.append('language', 'zh');
+  form.append('prompt', '以下係香港廣東話日常對話，包含粵語口語字詞，例如：唔該、點樣、乜嘢、喺邊度、今日天氣點呀。');
   form.append('file', new Blob([wavData], { type: 'audio/wav' }), 'audio.wav');
 
   const response = await fetch('https://api.' + 'groq.com' + '/openai/v1/audio/transcriptions', {
