@@ -1,33 +1,32 @@
 export const config = { api: { bodyParser: false } };
 
 export default async function handler(req, res) {
-  const url = 'https://api.' + 'groq.com' + req.url;
-  const headers = { ...req.headers };
-  headers['host'] = 'api.' + 'groq.com';
-  delete headers['x-forwarded-for'];
-  delete headers['x-real-ip'];
-  delete headers['x-vercel-ip-country'];
-  delete headers['content-length'];
-
-  let bodyBuf = undefined;
-  if (req.method !== 'GET' && req.method !== 'HEAD') {
-    const chunks = [];
-    for await (const chunk of req) {
-      chunks.push(typeof chunk === 'string' ? Buffer.from(chunk) : chunk);
-    }
-    bodyBuf = Buffer.concat(chunks);
+  const chunks = [];
+  for await (const chunk of req) {
+    chunks.push(typeof chunk === 'string' ? Buffer.from(chunk) : chunk);
   }
+  const rawBody = Buffer.concat(chunks);
 
-  const response = await fetch(url, {
-    method: req.method,
-    headers: headers,
-    body: bodyBuf,
+  // 從原始請求中精準提取 RIFF WAV 音頻檔本體
+  const riffIndex = rawBody.indexOf('RIFF');
+  const endBoundary = rawBody.lastIndexOf('\r\n----ESP32AudioBoundary');
+  const wavData = (riffIndex !== -1 && endBoundary > riffIndex)
+    ? rawBody.subarray(riffIndex, endBoundary)
+    : rawBody;
+
+  const form = new FormData();
+  form.append('model', 'whisper-large-v3-turbo');
+  form.append('file', new Blob([wavData], { type: 'audio/wav' }), 'audio.wav');
+
+  const response = await fetch('https://api.' + 'groq.com' + '/openai/v1/audio/transcriptions', {
+    method: 'POST',
+    headers: {
+      'Authorization': req.headers['authorization'] || '',
+    },
+    body: form,
   });
 
   res.status(response.status);
-  response.headers.forEach((v, k) => {
-    if (k.toLowerCase() !== 'content-encoding') res.setHeader(k, v);
-  });
-  const buf = Buffer.from(await response.arrayBuffer());
-  res.send(buf);
+  const text = await response.text();
+  res.send(text);
 }
