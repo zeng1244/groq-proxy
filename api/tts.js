@@ -4,15 +4,21 @@ export default async function handler(req, res) {
   if (req.method !== 'POST') return res.status(405).send('Method Not Allowed');
 
   try {
-    // 換用更甜美柔和的 HiuMaanNeural
-    const { text, voice = 'zh-HK-HiuMaanNeural' } = req.body;
+    const { text } = req.body;
     if (!text) return res.status(400).json({ error: '缺少文字內容' });
 
+    // 消除 AI 機械停頓感：把句中逗號、頓號等替換成短空格，讓廣東話一口氣自然連讀
+    const smoothText = text
+      .replace(/[，、；：,;:]/g, ' ')
+      .replace(/([。！？!?])(?=.)/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+
     const tts = new EdgeTTS();
-    await tts.synthesize(text, voice, {
-      rate: '+8%',    // 語速稍快一點，聽起來更活潑
+    await tts.synthesize(smoothText, 'zh-HK-HiuGaaiNeural', {
+      rate: '+6%',    // 貼近香港人平時講嘢嘅自然語速，唔拖泥帶水
       volume: '0%',
-      pitch: '+15Hz'  // 提高音調，呈現少女感（可微調 +10Hz 到 +22Hz）
+      pitch: '0Hz'
     });
 
     const audioBuffer = tts.toBuffer();
