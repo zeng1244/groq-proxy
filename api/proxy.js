@@ -26,14 +26,11 @@ export default async function handler(req, res) {
   }
   const rawBody = Buffer.concat(chunks);
   const contentType = req.headers['content-type'] || '';
+  const groqHost = ['api', 'groq', 'com'].join('.');
 
-  // 1. 文字對話請求 -> 轉發至 https://cloudflare.com (Workers AI)
+  // 1. 文字對話請求 -> 轉發回 Groq (配合你的 gsk_... 金鑰與 openai/gpt-oss-20b)
   if (contentType.includes('application/json')) {
-    const cfAccountId = 'f73a9199d91237ece33aded2505a2161';
-    const cfHost = ['api', 'cloudflare', 'com'].join('.');
-    const cfUrl = `https://${cfHost}/client/v4/accounts/${cfAccountId}/ai/v1/chat/completions`;
-
-    const response = await fetch(cfUrl, {
+    const response = await fetch(`https://${groqHost}/openai/v1/chat/completions`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -41,23 +38,12 @@ export default async function handler(req, res) {
       },
       body: rawBody,
     });
-
-    const text = await response.text();
     res.status(response.status);
-    try {
-      const data = JSON.parse(text);
-      if (data?.choices?.[0]?.message?.content) {
-        data.choices[0].message.content = data.choices[0].message.content
-          .replace(/<think>[\s\S]*?<\/think>/gi, '')
-          .trim();
-      }
-      return res.json(data);
-    } catch {
-      return res.send(text);
-    }
+    const text = await response.text();
+    return res.send(text);
   }
 
-  // 2. 語音辨識請求 -> 恢復你原本 100% 成功的 FormData + https://groq.com 寫法
+  // 2. 語音辨識請求 -> 轉發至 Groq Whisper
   const boundaryMatch = contentType.match(/boundary=(.+)/);
   const boundaryStr = boundaryMatch ? `\r\n--${boundaryMatch[1]}` : '\r\n----ESP32Boundary';
 
@@ -79,10 +65,7 @@ export default async function handler(req, res) {
   form.append('prompt', '你好呀，你係唔係度呀？你叫咩名？喺度呀主人，有咩幫到你？今日天氣好唔好？冇問題，我即刻幫你搞掂佢，唔該晒，係咪咁樣整㗎？啲嘢擺喺度得唔得？');
   form.append('file', new Blob([wavData], { type: 'audio/wav' }), 'audio.wav');
 
-  const groqHost = ['api', 'groq', 'com'].join('.');
-  const groqUrl = `https://${groqHost}/openai/v1/audio/transcriptions`;
-
-  const response = await fetch(groqUrl, {
+  const response = await fetch(`https://${groqHost}/openai/v1/audio/transcriptions`, {
     method: 'POST',
     headers: {
       'Authorization': req.headers['authorization'] || '',
