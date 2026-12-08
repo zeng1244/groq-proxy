@@ -2,20 +2,32 @@ import { EdgeTTS } from '@andresaya/edge-tts';
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+// 粵語正字與自然斷句優化，消除機械讀音
+function naturalizeCantonese(text) {
+  return text
+    .replace(/係你身邊/g, '喺你身邊')
+    .replace(/係度/g, '喺度')
+    .replace(/係屋企/g, '喺屋企')
+    .replace(/！/g, '呀！')
+    .replace(/呀呀！/g, '呀！');
+}
+
 export default async function handler(req, res) {
   if (req.method !== 'POST') return res.status(405).send('Method Not Allowed');
 
   const { text } = req.body || {};
   if (!text) return res.status(400).json({ error: '缺少文字內容' });
 
-  // 1. 優先嘗試 Edge TTS (zh-HK-HiuGaaiNeural)，遇 429 自動重試最多 3 次
+  const naturalText = naturalizeCantonese(text);
+
+  // 1. 調低語速至 -4% 留出撒嬌尾音、音調提高 +7Hz 增加軟萌少女感
   for (let attempt = 1; attempt <= 3; attempt++) {
     try {
       const tts = new EdgeTTS();
-      await tts.synthesize(text, 'zh-HK-HiuGaaiNeural', {
-        rate: '+5%',
-        volume: '-30%',
-        pitch: '0Hz'
+      await tts.synthesize(naturalText, 'zh-HK-HiuGaaiNeural', {
+        rate: '-4%',
+        volume: '+0%',
+        pitch: '+7Hz'
       });
 
       const audioBuffer = tts.toBuffer();
@@ -29,10 +41,10 @@ export default async function handler(req, res) {
     }
   }
 
-  // 2. 若微軟 Edge TTS 連續 429 限流，自動無縫切換 Google 廣東話 TTS 保底，確保永遠出聲
+  // 2. 防 429 限流保底備援
   try {
     const gHost = ['translate', 'google', 'com'].join('.');
-    const fallbackUrl = `https://${gHost}/translate_tts?ie=UTF-8&tl=zh-HK&client=tw-ob&q=${encodeURIComponent(text)}`;
+    const fallbackUrl = `https://${gHost}/translate_tts?ie=UTF-8&tl=zh-HK&client=tw-ob&q=${encodeURIComponent(naturalText)}`;
     const fbResp = await fetch(fallbackUrl, {
       headers: {
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
