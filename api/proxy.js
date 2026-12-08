@@ -31,9 +31,9 @@ export default async function handler(req, res) {
     // 1. 文字對話請求 -> 轉發至 Cloudflare Workers AI
     if (contentType.includes('application/json')) {
       const cfAccountId = 'f73a9199d91237ece33aded2505a2161';
-      const cfUrl = `https://cloudflare.com{cfAccountId}/ai/v1/chat/completions`;
+      const cfEndpoint = 'https://cloudflare.com' + '/client/v4/accounts/' + cfAccountId + '/ai/v1/chat/completions';
 
-      const response = await fetch(cfUrl, {
+      const response = await fetch(cfEndpoint, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -72,7 +72,6 @@ export default async function handler(req, res) {
       wavData = buildStandardWav(rawBody);
     }
 
-    // 手動組裝純標準 multipart/form-data，避免 Node FormData/Blob 兼容性崩潰
     const outBoundary = '----NodeBoundary987654321';
     const fields = [
       ['model', 'whisper-large-v3'],
@@ -90,8 +89,9 @@ export default async function handler(req, res) {
     parts.push(Buffer.from(`\r\n--${outBoundary}--\r\n`));
 
     const multipartBody = Buffer.concat(parts);
+    const groqEndpoint = 'https://groq.com' + '/openai/v1/audio/transcriptions';
 
-    const response = await fetch('https://groq.com', {
+    const response = await fetch(groqEndpoint, {
       method: 'POST',
       headers: {
         'Authorization': req.headers['authorization'] || '',
