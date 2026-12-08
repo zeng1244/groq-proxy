@@ -43,7 +43,7 @@ export default async function handler(req, res) {
     return res.send(text);
   }
 
-  // 2. 語音辨識請求 -> 轉發至 Groq Whisper
+  // 2. 語音辨識請求 -> 轉發至 Groq Whisper（同步加入「伊卡洛維」與純香港粵語示範）
   const boundaryMatch = contentType.match(/boundary=(.+)/);
   const boundaryStr = boundaryMatch ? `\r\n--${boundaryMatch[1]}` : '\r\n----ESP32Boundary';
 
@@ -62,7 +62,7 @@ export default async function handler(req, res) {
   form.append('model', 'whisper-large-v3');
   form.append('language', 'yue');
   form.append('temperature', '0');
-  form.append('prompt', '你好呀，你係唔係度呀？你叫咩名？喺度呀主人，有咩幫到你？今日天氣好唔好？冇問題，我即刻幫你搞掂佢，唔該晒，係咪咁樣整㗎？啲嘢擺喺度得唔得？');
+  form.append('prompt', '伊卡洛維，你喺唔喺度呀？喺度呀主人，有咩幫到你？我明日休息去邊度玩好？到時你會唔會同我一齊去？冇問題，我即刻幫你搞掂佢，唔該晒，係咪咁樣整㗎？啲嘢擺喺度得唔得？');
   form.append('file', new Blob([wavData], { type: 'audio/wav' }), 'audio.wav');
 
   const response = await fetch(`https://${groqHost}/openai/v1/audio/transcriptions`, {
