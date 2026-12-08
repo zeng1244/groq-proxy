@@ -6,10 +6,9 @@ export default async function handler(req, res) {
     if (!text) return res.status(400).json({ error: '缺少文字內容' });
 
     const response = await fetch('https://api.' + 'fish.audio/v1/tts', {
-
       method: 'POST',
       headers: {
-        'Authorization': `Bearer ${process.env.FISH_API_KEY}`,
+        'Authorization': 'Bearer sk-fish-pkisgsew4Sa3wj4PwYsM1wibvLX3RjI5jlWk2Vv009m0LEYRt',
         'Content-Type': 'application/json',
         'model': 's3-pro'
       },
