@@ -5,7 +5,8 @@ export default async function handler(req, res) {
     const { text } = req.body;
     if (!text) return res.status(400).json({ error: '缺少文字內容' });
 
-    const response = await fetch('https://fish.audio', {
+    const response = await fetch('https://api.' + 'fish.audio/v1/tts', {
+
       method: 'POST',
       headers: {
         'Authorization': `Bearer ${process.env.FISH_API_KEY}`,
