@@ -14,7 +14,7 @@ export default async function handler(req, res) {
       },
       body: JSON.stringify({
         text: text,
-        reference_id: '貼上Zita_Wong的32位ID', // 👈 換成 Zita Wong 的 32 位聲線 ID
+        reference_id: 'c6f0895649b34b07baf94bdae0607500',
         format: 'mp3',
         mp3_bitrate: 128,
         normalize: true
