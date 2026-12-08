@@ -27,9 +27,9 @@ export default async function handler(req, res) {
   const rawBody = Buffer.concat(chunks);
   const contentType = req.headers['content-type'] || '';
 
-  // 1. 如果是文字對話請求 (application/json)
+  // 1. 如果是文字對話請求 (application/json) -> 轉發至 Cerebras Cloud (1,000 RPD 免費額度)
   if (contentType.includes('application/json')) {
-    const response = await fetch('https://api.' + 'groq.com' + '/openai/v1/chat/completions', {
+    const response = await fetch('https://api.' + 'cerebras.ai' + '/v1/chat/completions', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -42,8 +42,7 @@ export default async function handler(req, res) {
     return res.send(text);
   }
 
-  // 2. 如果是語音辨識請求 (multipart/form-data WAV)
-  // 修正 4：動態抓出實際的 boundary，精準擷取純 PCM 音訊
+  // 2. 如果是語音辨識請求 (multipart/form-data WAV) -> 維持走 Groq Whisper
   const boundaryMatch = contentType.match(/boundary=(.+)/);
   const boundaryStr = boundaryMatch ? `\r\n--${boundaryMatch[1]}` : '\r\n----ESP32Boundary';
 
@@ -58,7 +57,6 @@ export default async function handler(req, res) {
     wavData = buildStandardWav(rawBody);
   }
 
-  // 修正 5：真正啟用完整版 whisper-large-v3 + yue + 純香港廣東話口語 Prompt
   const form = new FormData();
   form.append('model', 'whisper-large-v3');
   form.append('language', 'yue');
