@@ -1,0 +1,8 @@
+{
+  "name": "groq-proxy",
+  "version": "1.0.0",
+  "type": "module",
+  "dependencies": {
+    "@andresaya/edge-tts": "^1.0.0"
+  }
+}
