@@ -1,24 +1,52 @@
 import { EdgeTTS } from '@andresaya/edge-tts';
 
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
 export default async function handler(req, res) {
   if (req.method !== 'POST') return res.status(405).send('Method Not Allowed');
 
-  try {
-    const { text } = req.body;
-    if (!text) return res.status(400).json({ error: '缺少文字內容' });
+  const { text } = req.body || {};
+  if (!text) return res.status(400).json({ error: '缺少文字內容' });
 
-    const tts = new EdgeTTS();
-    await tts.synthesize(text, 'zh-HK-HiuGaaiNeural', {
-      rate: '+5%',
-      volume: '-30%',
-      pitch: '0Hz'
-      
+  // 1. 優先嘗試 Edge TTS (zh-HK-HiuGaaiNeural)，遇 429 自動重試最多 3 次
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    try {
+      const tts = new EdgeTTS();
+      await tts.synthesize(text, 'zh-HK-HiuGaaiNeural', {
+        rate: '+5%',
+        volume: '-30%',
+        pitch: '0Hz'
+      });
+
+      const audioBuffer = tts.toBuffer();
+      if (audioBuffer && audioBuffer.length > 100) {
+        res.setHeader('Content-Type', 'audio/mpeg');
+        res.setHeader('Content-Length', audioBuffer.length);
+        return res.status(200).send(audioBuffer);
+      }
+    } catch (err) {
+      if (attempt < 3) await sleep(350 * attempt);
+    }
+  }
+
+  // 2. 若微軟 Edge TTS 連續 429 限流，自動無縫切換 Google 廣東話 TTS 保底，確保永遠出聲
+  try {
+    const gHost = ['translate', 'google', 'com'].join('.');
+    const fallbackUrl = `https://${gHost}/translate_tts?ie=UTF-8&tl=zh-HK&client=tw-ob&q=${encodeURIComponent(text)}`;
+    const fbResp = await fetch(fallbackUrl, {
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
+      }
     });
 
-    const audioBuffer = tts.toBuffer();
-    res.setHeader('Content-Type', 'audio/mpeg');
-    res.setHeader('Content-Length', audioBuffer.length);
-    return res.status(200).send(audioBuffer);
+    if (fbResp.ok) {
+      const arrayBuf = await fbResp.arrayBuffer();
+      const fbBuffer = Buffer.from(arrayBuf);
+      res.setHeader('Content-Type', 'audio/mpeg');
+      res.setHeader('Content-Length', fbBuffer.length);
+      return res.status(200).send(fbBuffer);
+    }
+    return res.status(fbResp.status).json({ error: '備援語音合成失敗' });
   } catch (err) {
     return res.status(500).json({ error: err.message });
   }
