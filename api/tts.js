@@ -10,8 +10,9 @@ export default async function handler(req, res) {
     const tts = new EdgeTTS();
     await tts.synthesize(text, 'zh-HK-HiuGaaiNeural', {
       rate: '+5%',
-      volume: '0%',
+      volume: '-30%',
       pitch: '0Hz'
+      
     });
 
     const audioBuffer = tts.toBuffer();
