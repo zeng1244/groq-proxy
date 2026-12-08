@@ -8,12 +8,12 @@ function buildStandardWav(pcmBuffer) {
   header.write('WAVE', 8);
   header.write('fmt ', 12);
   header.writeUInt32LE(16, 16);
-  header.writeUInt16LE(1, 20);      // PCM 格式
-  header.writeUInt16LE(1, 22);      // 修正 1：改回 1 聲道（配合 ESP32 單聲道錄音）
-  header.writeUInt32LE(16000, 24);  // 採樣率 16000Hz
-  header.writeUInt32LE(32000, 28);  // 修正 2：ByteRate 改回 32000 (16000 * 1 * 2)
-  header.writeUInt16LE(2, 32);      // 修正 3：BlockAlign 改回 2
-  header.writeUInt16LE(16, 34);     // 16-bit
+  header.writeUInt16LE(1, 20);
+  header.writeUInt16LE(1, 22);
+  header.writeUInt32LE(16000, 24);
+  header.writeUInt32LE(32000, 28);
+  header.writeUInt16LE(2, 32);
+  header.writeUInt16LE(16, 34);
   header.write('data', 36);
   header.writeUInt32LE(dataLen, 40);
   return Buffer.concat([header, pcmBuffer]);
@@ -27,9 +27,13 @@ export default async function handler(req, res) {
   const rawBody = Buffer.concat(chunks);
   const contentType = req.headers['content-type'] || '';
 
-  // 1. 如果是文字對話請求 (application/json) -> 轉發至 Cerebras Cloud (1,000 RPD 免費額度)
+  // 1. 文字對話請求 -> 轉發至 Cloudflare Workers AI (每日 10,000 Neurons 免費)
   if (contentType.includes('application/json')) {
-    const response = await fetch('https://api.' + 'cerebras.ai' + '/v1/chat/completions', {
+    const cfAccountId = 'f73a9199d91237ece33aded2505a2161';
+    const cfDomain = 'https://cloudflare.com';
+    const cfUrl = `https://${cfDomain}/client/v4/accounts/${cfAccountId}/ai/v1/chat/completions`;
+
+    const response = await fetch(cfUrl, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -37,12 +41,20 @@ export default async function handler(req, res) {
       },
       body: rawBody,
     });
+
     res.status(response.status);
-    const text = await response.text();
-    return res.send(text);
+    const data = await response.json();
+
+    // 自動清除模型自帶的 <think>...</think> 內心獨白，避免 TTS 讀出思考過程
+    if (data?.choices?.[0]?.message?.content) {
+      data.choices[0].message.content = data.choices[0].message.content
+        .replace(/<think>[\s\S]*?<\/think>/gi, '')
+        .trim();
+    }
+    return res.json(data);
   }
 
-  // 2. 如果是語音辨識請求 (multipart/form-data WAV) -> 維持走 Groq Whisper
+  // 2. 語音辨識請求 -> 維持走 Groq Whisper (純正粵語口語轉錄)
   const boundaryMatch = contentType.match(/boundary=(.+)/);
   const boundaryStr = boundaryMatch ? `\r\n--${boundaryMatch[1]}` : '\r\n----ESP32Boundary';
 
@@ -64,7 +76,8 @@ export default async function handler(req, res) {
   form.append('prompt', '你好呀，你係唔係度呀？你叫咩名？喺度呀主人，有咩幫到你？今日天氣好唔好？冇問題，我即刻幫你搞掂佢，唔該晒，係咪咁樣整㗎？啲嘢擺喺度得唔得？');
   form.append('file', new Blob([wavData], { type: 'audio/wav' }), 'audio.wav');
 
-  const response = await fetch('https://api.' + 'groq.com' + '/openai/v1/audio/transcriptions', {
+  const groqDomain = 'https://groq.com';
+  const response = await fetch(`https://${groqDomain}/openai/v1/audio/transcriptions`, {
     method: 'POST',
     headers: {
       'Authorization': req.headers['authorization'] || '',
