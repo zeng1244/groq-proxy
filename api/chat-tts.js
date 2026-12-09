@@ -12,11 +12,14 @@ function naturalizeCantonese(text) {
 export default async function handler(req, res) {
   if (req.method !== 'POST') return res.status(405).send('Method Not Allowed');
 
-  const { question, persona, groqKey: clientGroqKey } = req.body || {};
+  const { question, persona } = req.body || {};
   if (!question) return res.status(400).json({ error: '缺少問題內容' });
 
   const geminiKey = process.env.GEMINI_API_KEY;
-  const groqKey = process.env.GROQ_API_KEY || clientGroqKey;
+  if (!geminiKey) {
+    return res.status(500).json({ error: 'Vercel 環境變數缺少 GEMINI_API_KEY' });
+  }
+
   const gHost = ['generativelanguage', 'googleapis', 'com'].join('.');
   const promptText = persona ? `${persona}\n\n主人話：${question}` : question;
   let replyText = '';
@@ -24,50 +27,62 @@ export default async function handler(req, res) {
   let llmProvider = '';
 
   // =========================================================
-  // 階段 A1：嘗試 Google Gemini 最新一代雙模型接力
+  // 階段 A：純 Google Gemini 最新一代雙模型接力（完全不耗 Groq 額度）
   // =========================================================
-  if (geminiKey) {
-    const geminiModels = ['gemini-3-flash-preview', 'gemini-3.1-flash-lite-preview'];
-    for (const gemModel of geminiModels) {
-      try {
-        const llmPath = ['', 'v1beta', 'models', `${gemModel}:generateContent`].join('/');
-        const llmUrl = `https://${gHost}${llmPath}?key=${encodeURIComponent(geminiKey)}`;
+  const geminiModels = ['gemini-3-flash-preview', 'gemini-3.1-flash-lite-preview'];
+  for (const gemModel of geminiModels) {
+    try {
+      const llmPath = ['', 'v1beta', 'models', `${gemModel}:generateContent`].join('/');
+      const llmUrl = `https://${gHost}${llmPath}?key=${encodeURIComponent(geminiKey)}`;
 
-        const llmResp = await fetch(llmUrl, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            contents: [{ parts: [{ text: promptText }] }],
-            generationConfig: {
-              temperature: 0.7,
-              maxOutputTokens: 500
-            }
-          }),
-          signal: AbortSignal.timeout(6000)
-        });
-
-        if (llmResp.ok) {
-          const llmData = await llmResp.json();
-          const parts = llmData?.candidates?.[0]?.content?.parts || [];
-          const textPart = parts.find((p) => p.text && !p.thought) || parts[parts.length - 1];
-          replyText = naturalizeCantonese(textPart?.text || '');
-          if (replyText) {
-            llmProvider = `Google-${gemModel}`;
-            break;
+      const llmResp = await fetch(llmUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [{ parts: [{ text: promptText }] }],
+          generationConfig: {
+            temperature: 0.7,
+            maxOutputTokens: 500
           }
-        } else {
-          const errTxt = await llmResp.text();
-          lastErr += `Google-${gemModel}(${llmResp.status}:${errTxt.slice(0, 80)}) `;
-          console.error(`❌ Google ${gemModel} 失敗:`, llmResp.status, errTxt.slice(0, 150));
+        }),
+        signal: AbortSignal.timeout(8000)
+      });
+
+      if (llmResp.ok) {
+        const llmData = await llmResp.json();
+        const parts = llmData?.candidates?.[0]?.content?.parts || [];
+        const textPart = parts.find((p) => p.text && !p.thought) || parts[parts.length - 1];
+        replyText = naturalizeCantonese(textPart?.text || '');
+        if (replyText) {
+          llmProvider = `Google-${gemModel}`;
+          break;
         }
-      } catch (err) {
-        lastErr += `Google-${gemModel}(${err.message}) `;
-        console.error(`❌ Google ${gemModel} 異常:`, err.message);
+      } else {
+        const errTxt = await llmResp.text();
+        lastErr += `Google-${gemModel}(${llmResp.status}:${errTxt.slice(0, 100)}) `;
+        console.error(`❌ Google ${gemModel} 失敗:`, llmResp.status, errTxt.slice(0, 200));
       }
+    } catch (err) {
+      lastErr += `Google-${gemModel}(${err.message}) `;
+      console.error(`❌ Google ${gemModel} 異常:`, err.message);
     }
-  } else {
-    console.warn('⚠️ 環境變數 GEMINI_API_KEY 為空，直接跳過 Google');
   }
+
+  if (!replyText) {
+    return res.status(502).json({ error: 'Google Gemini 模型均失敗', detail: lastErr });
+  }
+
+  console.log(`✅ 本次對話使用模型: ${llmProvider}`);
+  res.setHeader('X-LLM-Provider', llmProvider);
+  res.setHeader('X-Reply-Text', encodeURIComponent(replyText));
+
+  const cleanTtsText = replyText
+    .replace(/[<>&"']/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  let audioBuffer = null;
+  let ttsProvider = '';
 
   // =========================================================
   // 階段 B1：優先嘗試微軟 Edge-TTS（香港粵語 HiuMaanNeural）
