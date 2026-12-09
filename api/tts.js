@@ -1,10 +1,13 @@
 import { EdgeTTS } from '@andresaya/edge-tts';
 
+// 確保純正香港粵語口語正字與自然語氣停頓
 function naturalizeCantonese(text) {
   return text
     .replace(/係你身邊/g, '喺你身邊')
     .replace(/係度/g, '喺度')
-    .replace(/係屋企/g, '喺屋企');
+    .replace(/係屋企/g, '喺屋企')
+    .replace(/，/g, '， ')
+    .replace(/！/g, '！ ');
 }
 
 function buildWavFromPcm(pcmBuffer, sampleRate = 24000) {
@@ -29,13 +32,13 @@ function buildWavFromPcm(pcmBuffer, sampleRate = 24000) {
 export default async function handler(req, res) {
   if (req.method !== 'POST') return res.status(405).send('Method Not Allowed');
 
-  const { text, voice } = req.body || {};
+  const { text } = req.body || {};
   if (!text) return res.status(400).json({ error: '缺少文字內容' });
 
   const naturalText = naturalizeCantonese(text);
   const geminiKey = process.env.GEMINI_API_KEY;
 
-  // 1. 第一順位：Google Gemini 原生情感少女語音
+  // 1. 第一順位：Google Gemini 原生情感語音（原封不動讀出純正粵語口語）
   if (geminiKey) {
     try {
       const geminiUrl = 'https://' + ['generativelanguage', 'googleapis', 'com'].join('.') + `/v1beta/models/gemini-2.5-flash-preview-tts:generateContent?key=${encodeURIComponent(geminiKey)}`;
@@ -44,7 +47,7 @@ export default async function handler(req, res) {
           {
             parts: [
               {
-                text: naturalText
+                text: `Speak in natural Hong Kong Cantonese colloquial style with a sweet, gentle young girl voice: "${naturalText}"`
               }
             ]
           }
@@ -53,9 +56,7 @@ export default async function handler(req, res) {
           responseModalities: ['AUDIO'],
           speechConfig: {
             voiceConfig: {
-              prebuiltVoiceConfig: {
-                voiceName: 'Aoede'
-              }
+              prebuiltVoiceConfig: { voiceName: 'Aoede' }
             }
           }
         }
@@ -63,43 +64,34 @@ export default async function handler(req, res) {
 
       const gResp = await fetch(geminiUrl, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json'
-        },
-        body: JSON.stringify(payload)
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(7000)
       });
 
-      if (!gResp.ok) {
-        const errDetail = await gResp.text();
-        console.error('Gemini TTS 報錯:', gResp.status, errDetail);
-        return res.status(gResp.status).json({ error: 'Gemini 報錯', detail: errDetail });
-      }
+      if (gResp.ok) {
+        const gData = await gResp.json();
+        const inlineData = gData?.candidates?.[0]?.content?.parts?.[0]?.inlineData;
+        if (inlineData && inlineData.data) {
+          const pcmBuffer = Buffer.from(inlineData.data, 'base64');
+          const wavBuffer = buildWavFromPcm(pcmBuffer, 24000);
 
-      const gData = await gResp.json();
-      const inlineData = gData?.candidates?.[0]?.content?.parts?.[0]?.inlineData;
-      if (inlineData && inlineData.data) {
-        const pcmBuffer = Buffer.from(inlineData.data, 'base64');
-        const wavBuffer = buildWavFromPcm(pcmBuffer, 24000);
-
-        res.setHeader('Content-Type', 'audio/wav');
-        res.setHeader('Content-Length', wavBuffer.length);
-        res.setHeader('X-TTS-Provider', 'Gemini-TTS');
-        return res.status(200).send(wavBuffer);
-      } else {
-        console.error('Gemini 無回傳音訊:', JSON.stringify(gData));
-        return res.status(500).json({ error: 'Gemini 無回傳音訊', raw: gData });
+          res.setHeader('Content-Type', 'audio/wav');
+          res.setHeader('Content-Length', wavBuffer.length);
+          res.setHeader('X-TTS-Provider', 'Gemini-TTS');
+          return res.status(200).send(wavBuffer);
+        }
       }
     } catch (err) {
-      console.error('Gemini 連線異常:', err.message);
-      return res.status(500).json({ error: '連線異常', detail: err.message });
+      // 遇到超時或特殊粵語字過濾時，無縫交由香港粵語專屬引擎接手
     }
   }
 
-  // 2. 第二順位保底：微軟 Edge-TTS（改用較溫柔嘅 HiuMaan 並取消拉高音調）
+  // 2. 第二順位：香港粵語專屬神經網絡女聲（曉曼 HiuMaan + 正常原聲 +0Hz + 語氣停頓，純正港味口語）
   try {
     const tts = new EdgeTTS();
-    await tts.synthesize(naturalText, voice || 'zh-HK-HiuMaanNeural', {
-      rate: '-6%',
+    await tts.synthesize(naturalText, 'zh-HK-HiuMaanNeural', {
+      rate: '-5%',
       volume: '+0%',
       pitch: '+0Hz'
     });
@@ -108,7 +100,7 @@ export default async function handler(req, res) {
     if (audioBuffer && audioBuffer.length > 100) {
       res.setHeader('Content-Type', 'audio/mpeg');
       res.setHeader('Content-Length', audioBuffer.length);
-      res.setHeader('X-TTS-Provider', 'Edge-TTS');
+      res.setHeader('X-TTS-Provider', 'Edge-TTS-HiuMaan');
       return res.status(200).send(audioBuffer);
     }
   } catch (err) {
