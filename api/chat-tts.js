@@ -2,10 +2,10 @@ import { EdgeTTS } from '@andresaya/edge-tts';
 
 function naturalizeCantonese(text) {
   return text
+    .replace(/<think>[\s\S]*?<\/think>/g, '') // 自動過濾 Qwen3 的思考過程，只留正式廣東話回覆
     .replace(/係你身邊/g, '喺你身邊')
     .replace(/係度/g, '喺度')
     .replace(/係屋企/g, '喺屋企')
-    .replace(/<think>[\s\S]*?<\/think>/g, '')
     .replace(/[*#_~`]/g, '')
     .trim();
 }
@@ -38,7 +38,7 @@ export default async function handler(req, res) {
   const groqKey = process.env.GROQ_API_KEY || process.env.GROQ_KEY || '';
 
   if (!geminiKey && !groqKey) {
-    return res.status(500).json({ error: 'Vercel 環境變數缺少 GEMINI_API_KEY' });
+    return res.status(500).json({ error: 'Vercel 環境變數缺少 GEMINI_API_KEY 或 GROQ_API_KEY' });
   }
 
   const gHost = ['generativelanguage', 'googleapis', 'com'].join('.');
@@ -52,7 +52,7 @@ export default async function handler(req, res) {
   let llmProvider = '';
 
   // =========================================================
-  // 階段 A1：Google Gemini 三模型接力（移除會引發 400 的 thinkingConfig）
+  // 階段 A1：Google Gemini 雙模型接力（保留預設思考模式）
   // =========================================================
   if (geminiKey) {
     const geminiModels = [
@@ -100,7 +100,7 @@ export default async function handler(req, res) {
   }
 
   // =========================================================
-  // 階段 A2：Groq 極速備援（若有設定 GROQ_API_KEY 則自動接手）
+  // 階段 A2：Groq 雙模型極速備援（Qwen3-32B 保留思考 + Llama-3.3-70B）
   // =========================================================
   if (!replyText && groqKey) {
     const groqHost = ['api', 'groq', 'com'].join('.');
@@ -119,9 +119,9 @@ export default async function handler(req, res) {
             model: gModel,
             messages: [{ role: 'user', content: promptText }],
             temperature: 0.7,
-            max_tokens: 350
+            max_tokens: 800
           }),
-          signal: AbortSignal.timeout(6000)
+          signal: AbortSignal.timeout(10000)
         });
 
         if (groqResp.ok) {
