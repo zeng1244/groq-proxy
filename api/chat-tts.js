@@ -37,44 +37,50 @@ export default async function handler(req, res) {
   const geminiKey = process.env.GEMINI_API_KEY;
   const groqKey = process.env.GROQ_API_KEY || clientGroqKey;
   const gHost = ['generativelanguage', 'googleapis', 'com'].join('.');
+  const promptText = persona ? `${persona}\n\n主人話：${question}` : question;
   let replyText = '';
   let lastErr = '';
 
   // =========================================================
-  // 階段 A1：使用與 TTS 相同的 Google 原生端點（100% 兼容 AQ. 金鑰）
+  // 階段 A1：用 Google 原生端點輪詢現役模型（gemini-3-flash-preview / gemma-4-26b-a4b-it）
   // =========================================================
   if (geminiKey) {
-    try {
-      const llmPath = ['', 'v1beta', 'models', 'gemini-2.5-flash-lite:generateContent'].join('/');
-      const llmUrl = `https://${gHost}${llmPath}?key=${encodeURIComponent(geminiKey)}`;
-      const promptText = persona ? `${persona}\n\n主人話：${question}` : question;
+    const activeModels = ['gemini-3-flash-preview', 'gemma-4-26b-a4b-it'];
+    for (const modelName of activeModels) {
+      try {
+        const llmPath = ['', 'v1beta', 'models', `${modelName}:generateContent`].join('/');
+        const llmUrl = `https://${gHost}${llmPath}?key=${encodeURIComponent(geminiKey)}`;
 
-      const llmResp = await fetch(llmUrl, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          contents: [{ parts: [{ text: promptText }] }],
-          generationConfig: {
-            temperature: 0.7,
-            maxOutputTokens: 800
+        const llmResp = await fetch(llmUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            contents: [{ parts: [{ text: promptText }] }],
+            generationConfig: {
+              temperature: 0.7,
+              maxOutputTokens: 1024
+            }
+          }),
+          signal: AbortSignal.timeout(10000)
+        });
+
+        if (llmResp.ok) {
+          const llmData = await llmResp.json();
+          const parts = llmData?.candidates?.[0]?.content?.parts || [];
+          const textPart = parts.find((p) => p.text && !p.thought) || parts[parts.length - 1];
+          replyText = naturalizeCantonese(textPart?.text || '');
+          if (replyText) {
+            console.log(`✅ 成功使用 Google 模型: ${modelName}`);
+            break;
           }
-        }),
-        signal: AbortSignal.timeout(8000)
-      });
-
-      if (llmResp.ok) {
-        const llmData = await llmResp.json();
-        const parts = llmData?.candidates?.[0]?.content?.parts || [];
-        const textPart = parts.find((p) => p.text && !p.thought) || parts[parts.length - 1];
-        replyText = naturalizeCantonese(textPart?.text || '');
-      } else {
-        const errBody = await llmResp.text();
-        lastErr = `Gemini(${llmResp.status}): ${errBody}`;
-        console.error('❌ Gemini 失敗:', lastErr);
+        } else {
+          const errBody = await llmResp.text();
+          lastErr += `${modelName}(${llmResp.status}) | `;
+          console.warn(`⚠️ ${modelName} 失敗:`, errBody);
+        }
+      } catch (err) {
+        lastErr += `${modelName}(${err.message}) | `;
       }
-    } catch (err) {
-      lastErr = `Gemini異常: ${err.message}`;
-      console.error('❌ Gemini 異常:', err.message);
     }
   }
 
@@ -111,12 +117,10 @@ export default async function handler(req, res) {
         replyText = naturalizeCantonese(groqData?.choices?.[0]?.message?.content || '');
       } else {
         const gErrBody = await groqResp.text();
-        lastErr += ` | Groq(${groqResp.status}): ${gErrBody}`;
-        console.error('❌ Groq 失敗:', gErrBody);
+        lastErr += `Groq(${groqResp.status}): ${gErrBody}`;
       }
     } catch (err) {
-      lastErr += ` | Groq異常: ${err.message}`;
-      console.error('❌ Groq 異常:', err.message);
+      lastErr += `Groq異常: ${err.message}`;
     }
   }
 
