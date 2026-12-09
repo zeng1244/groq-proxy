@@ -1,5 +1,10 @@
 import { EdgeTTS } from '@andresaya/edge-tts';
 
+// 延長 Vercel 單次執行上限至 30 秒，防止「思考＋語音」合計超過 10 秒被強制截斷
+export const config = {
+  maxDuration: 30,
+};
+
 function naturalizeCantonese(text) {
   return text
     .replace(/係你身邊/g, '喺你身邊')
@@ -38,49 +43,83 @@ export default async function handler(req, res) {
   if (!geminiKey) return res.status(500).json({ error: '未設定 GEMINI_API_KEY' });
 
   const host = ['generativelanguage', 'googleapis', 'com'].join('.');
+  const promptText = persona ? `${persona}\n\n主人話：${question}` : question;
   let replyText = '';
 
   // =========================================================
-  // 階段 A：Google Gemma 4 31B 思考回覆（每日 14,400 次免費）
+  // 階段 A1：優先用 Google Gemma 4 31B（關閉深度思考以防超時，每日 14,400 次免費）
   // =========================================================
   try {
-    const llmUrl = `https://${host}/v1beta/models/gemma-4-31b-it:generateContent?key=${encodeURIComponent(geminiKey)}`;
-    const promptText = persona ? `${persona}\n\n主人話：${question}` : question;
-
-    const llmResp = await fetch(llmUrl, {
+    const gemmaUrl = `https://${host}/v1beta/models/gemma-4-31b-it:generateContent?key=${encodeURIComponent(geminiKey)}`;
+    const gemmaResp = await fetch(gemmaUrl, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         contents: [{ parts: [{ text: promptText }] }],
         generationConfig: {
           temperature: 0.7,
-          maxOutputTokens: 256
+          maxOutputTokens: 512,
+          thinkingConfig: { thinkingBudget: 0 }
         }
       }),
-      signal: AbortSignal.timeout(8000)
+      signal: AbortSignal.timeout(7000)
     });
 
-    if (!llmResp.ok) {
-      const errDetail = await llmResp.text();
-      return res.status(llmResp.status).json({ error: 'Gemma 31B 思考失敗', detail: errDetail });
-    }
-
-    const llmData = await llmResp.json();
-    replyText = llmData?.candidates?.[0]?.content?.parts?.[0]?.text || '';
-    replyText = naturalizeCantonese(replyText);
-
-    if (!replyText) {
-      return res.status(500).json({ error: 'Gemma 31B 回傳空白內容' });
+    if (gemmaResp.ok) {
+      const gemmaData = await gemmaResp.json();
+      const parts = gemmaData?.candidates?.[0]?.content?.parts || [];
+      const textPart = parts.find((p) => p.text && !p.thought) || parts[0];
+      replyText = naturalizeCantonese(textPart?.text || '');
+    } else {
+      console.warn('Gemma 31B 失敗，切換 Gemini Flash:', gemmaResp.status, await gemmaResp.text());
     }
   } catch (err) {
-    return res.status(500).json({ error: 'Gemma 連線異常', detail: err.message });
+    console.warn('Gemma 31B 超時或異常，切換 Gemini Flash:', err.message);
   }
 
-  // 把文字回覆以 URL 編碼放進 Header，讓 ESP32 可以同時拿到文字顯示在螢幕上
+  // =========================================================
+  // 階段 A2：大腦自動備援 Google Gemini 2.5 Flash（極速 0.6 秒出字）
+  // =========================================================
+  if (!replyText) {
+    try {
+      const flashUrl = `https://${host}/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(geminiKey)}`;
+      const flashResp = await fetch(flashUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [{ parts: [{ text: promptText }] }],
+          generationConfig: {
+            temperature: 0.7,
+            maxOutputTokens: 512,
+            thinkingConfig: { thinkingBudget: 0 }
+          }
+        }),
+        signal: AbortSignal.timeout(8000)
+      });
+
+      if (!flashResp.ok) {
+        const errDetail = await flashResp.text();
+        return res.status(flashResp.status).json({ error: '大腦模型全部失敗', detail: errDetail });
+      }
+
+      const flashData = await flashResp.json();
+      const parts = flashData?.candidates?.[0]?.content?.parts || [];
+      const textPart = parts.find((p) => p.text && !p.thought) || parts[0];
+      replyText = naturalizeCantonese(textPart?.text || '');
+    } catch (err) {
+      return res.status(500).json({ error: '大腦連線異常', detail: err.message });
+    }
+  }
+
+  if (!replyText) {
+    return res.status(500).json({ error: '模型回傳空白內容' });
+  }
+
+  // 把文字回覆放入 Header 供 ESP32 顯示
   res.setHeader('X-Reply-Text', encodeURIComponent(replyText));
 
   // =========================================================
-  // 階段 B：Google Gemini TTS 生成少女聲（滿額自動切換溫柔 Edge-TTS）
+  // 階段 B1：Google Gemini TTS 生成自然女聲（滿額自動切換 Edge-TTS）
   // =========================================================
   try {
     const ttsUrl = `https://${host}/v1beta/models/gemini-2.5-flash-preview-tts:generateContent?key=${encodeURIComponent(geminiKey)}`;
@@ -117,10 +156,12 @@ export default async function handler(req, res) {
       }
     }
   } catch (err) {
-    // Gemini TTS 每日免費額度用完或超時，無縫進入 Edge-TTS 保底
+    // Gemini TTS 額度用完或超時，無縫進入 Edge-TTS 保底
   }
 
-  // 保底語音：微軟香港粵語溫柔女聲 HiuMaanNeural（無每日上限）
+  // =========================================================
+  // 階段 B2：保底語音微軟香港粵語溫柔女聲 HiuMaanNeural（無每日上限）
+  // =========================================================
   try {
     const tts = new EdgeTTS();
     await tts.synthesize(replyText, 'zh-HK-HiuMaanNeural', {
