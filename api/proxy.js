@@ -1,177 +1,79 @@
-import { EdgeTTS } from '@andresaya/edge-tts';
+export const config = { api: { bodyParser: false } };
 
-function naturalizeCantonese(text) {
-  return text
-    .replace(/係你身邊/g, '喺你身邊')
-    .replace(/係度/g, '喺度')
-    .replace(/係屋企/g, '喺屋企')
-    .replace(/[*#_~]/g, '')
-    .trim();
+function buildStandardWav(pcmBuffer) {
+  const header = Buffer.alloc(44);
+  const dataLen = pcmBuffer.length;
+  header.write('RIFF', 0);
+  header.writeUInt32LE(dataLen + 36, 4);
+  header.write('WAVE', 8);
+  header.write('fmt ', 12);
+  header.writeUInt32LE(16, 16);
+  header.writeUInt16LE(1, 20);
+  header.writeUInt16LE(1, 22);
+  header.writeUInt32LE(16000, 24);
+  header.writeUInt32LE(32000, 28);
+  header.writeUInt16LE(2, 32);
+  header.writeUInt16LE(16, 34);
+  header.write('data', 36);
+  header.writeUInt32LE(dataLen, 40);
+  return Buffer.concat([header, pcmBuffer]);
 }
 
 export default async function handler(req, res) {
-  if (req.method !== 'POST') return res.status(405).send('Method Not Allowed');
-
-  const { question, persona, groqKey: clientGroqKey } = req.body || {};
-  if (!question) return res.status(400).json({ error: '缺少問題內容' });
-
-  const geminiKey = process.env.GEMINI_API_KEY;
-  const groqKey = process.env.GROQ_API_KEY || clientGroqKey;
-  const gHost = ['generativelanguage', 'googleapis', 'com'].join('.');
-  const promptText = persona ? `${persona}\n\n主人話：${question}` : question;
-  let replyText = '';
-  let lastErr = '';
-
-  // =========================================================
-  // 階段 A1：嘗試 Google Gemini（改用極速模型並設 6 秒超時）
-  // =========================================================
-  if (geminiKey) {
-    try {
-      const llmPath = ['', 'v1beta', 'models', 'gemini-2.5-flash:generateContent'].join('/');
-      const llmUrl = `https://${gHost}${llmPath}?key=${encodeURIComponent(geminiKey)}`;
-
-      const llmResp = await fetch(llmUrl, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          contents: [{ parts: [{ text: promptText }] }],
-          generationConfig: {
-            temperature: 0.7,
-            maxOutputTokens: 500
-          }
-        }),
-        signal: AbortSignal.timeout(6000)
-      });
-
-      if (llmResp.ok) {
-        const llmData = await llmResp.json();
-        const parts = llmData?.candidates?.[0]?.content?.parts || [];
-        const textPart = parts.find((p) => p.text && !p.thought) || parts[parts.length - 1];
-        replyText = naturalizeCantonese(textPart?.text || '');
-      } else {
-        const errTxt = await llmResp.text();
-        lastErr += `Google(${llmResp.status}:${errTxt.slice(0, 60)}) `;
-      }
-    } catch (err) {
-      lastErr += `Google(${err.message}) `;
-    }
+  const chunks = [];
+  for await (const chunk of req) {
+    chunks.push(typeof chunk === 'string' ? Buffer.from(chunk) : chunk);
   }
+  const rawBody = Buffer.concat(chunks);
+  const contentType = req.headers['content-type'] || '';
+  const groqHost = ['api', 'groq', 'com'].join('.');
 
-  // =========================================================
-  // 階段 A2：Groq 雙模型極速接力（修正 gpt-oss-20b 思考耗盡問題）
-  // =========================================================
-  if (!replyText && groqKey) {
-    const qHost = ['api', 'groq', 'com'].join('.');
-    const qPath = ['', 'openai', 'v1', 'chat', 'completions'].join('/');
-    const groqEndpoint = `https://${qHost}${qPath}`;
-
-    const messages = [];
-    if (persona) messages.push({ role: 'system', content: persona });
-    messages.push({ role: 'user', content: question });
-
-    const groqModels = ['openai/gpt-oss-20b', 'llama-3.3-70b-versatile'];
-    for (const gModel of groqModels) {
-      try {
-        const payload = {
-          model: gModel,
-          messages,
-          temperature: 0.7,
-          max_tokens: 1024
-        };
-        if (gModel.includes('gpt-oss')) {
-          payload.reasoning_effort = 'low';
-        }
-
-        const groqResp = await fetch(groqEndpoint, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': `Bearer ${groqKey}`
-          },
-          body: JSON.stringify(payload),
-          signal: AbortSignal.timeout(6000)
-        });
-
-        if (groqResp.ok) {
-          const groqData = await groqResp.json();
-          replyText = naturalizeCantonese(groqData?.choices?.[0]?.message?.content || '');
-          if (replyText) break;
-        } else {
-          const errTxt = await groqResp.text();
-          lastErr += `| ${gModel}(${groqResp.status}:${errTxt.slice(0, 60)}) `;
-        }
-      } catch (err) {
-        lastErr += `| ${gModel}(${err.message}) `;
-      }
-    }
-  }
-
-  if (!replyText) {
-    return res.status(502).json({ error: '所有大腦模型均失敗', detail: lastErr });
-  }
-
-  res.setHeader('X-Reply-Text', encodeURIComponent(replyText));
-
-  const cleanTtsText = replyText
-    .replace(/[<>&"']/g, '')
-    .replace(/\s+/g, ' ')
-    .trim();
-
-  let audioBuffer = null;
-  let ttsProvider = '';
-
-  // =========================================================
-  // 階段 B1：優先嘗試微軟 Edge-TTS（香港粵語 HiuMaanNeural）
-  // =========================================================
-  try {
-    const tts = new EdgeTTS();
-    await tts.synthesize(cleanTtsText, 'zh-HK-HiuMaanNeural', {
-      rate: '-4%',
-      volume: '+0%',
-      pitch: '+0Hz'
+  // 1. 文字對話請求 -> 轉發回 Groq
+  if (contentType.includes('application/json')) {
+    const response = await fetch(`https://${groqHost}/openai/v1/chat/completions`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': req.headers['authorization'] || '',
+      },
+      body: rawBody,
     });
-    const buf = tts.toBuffer();
-    if (buf && buf.length > 100) {
-      audioBuffer = buf;
-      ttsProvider = 'Edge-TTS-HiuMaan';
-    }
-  } catch (edgeErr) {
-    console.error('EdgeTTS 失敗，切換備援:', edgeErr.message);
+    res.status(response.status);
+    const text = await response.text();
+    return res.send(text);
   }
 
-  // =========================================================
-  // 階段 B2：備援通道（若 Vercel IP 被微軟擋下，改用 Google 粵語 TTS）
-  // =========================================================
-  if (!audioBuffer) {
-    try {
-      const gTtsHost = ['translate', 'googleapis', 'com'].join('.');
-      const gTtsUrl = `https://${gTtsHost}/translate_tts?ie=UTF-8&q=${encodeURIComponent(cleanTtsText)}&tl=yue&client=tw-ob`;
-      const gResp = await fetch(gTtsUrl, {
-        headers: {
-          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
-        },
-        signal: AbortSignal.timeout(5000)
-      });
+  // 2. 語音辨識請求 -> 轉發至 Groq Whisper
+  const boundaryMatch = contentType.match(/boundary=(.+)/);
+  const boundaryStr = boundaryMatch ? `\r\n--${boundaryMatch[1]}` : '\r\n----ESP32Boundary';
 
-      if (gResp.ok) {
-        const arrayBuf = await gResp.arrayBuffer();
-        const buf = Buffer.from(arrayBuf);
-        if (buf.length > 100) {
-          audioBuffer = buf;
-          ttsProvider = 'Google-Yue-TTS';
-        }
-      }
-    } catch (gErr) {
-      console.error('備援 TTS 亦失敗:', gErr.message);
-    }
+  const riffIndex = rawBody.indexOf('RIFF');
+  const endBoundary = rawBody.indexOf(boundaryStr, riffIndex > -1 ? riffIndex : 0);
+
+  let wavData;
+  if (riffIndex !== -1 && endBoundary > riffIndex + 44) {
+    const pcmData = rawBody.subarray(riffIndex + 44, endBoundary);
+    wavData = buildStandardWav(pcmData);
+  } else {
+    wavData = buildStandardWav(rawBody);
   }
 
-  if (audioBuffer) {
-    res.setHeader('Content-Type', 'audio/mpeg');
-    res.setHeader('Content-Length', audioBuffer.length);
-    res.setHeader('X-TTS-Provider', ttsProvider);
-    return res.status(200).send(audioBuffer);
-  }
+  const form = new FormData();
+  form.append('model', 'whisper-large-v3');
+  form.append('language', 'yue');
+  form.append('temperature', '0');
+  form.append('prompt', '伊卡洛維，你喺唔喺度呀？喺度呀主人，有咩幫到你？我明日休息去邊度玩好？到時你會唔會同我一齊去？冇問題，我即刻幫你搞掂佢，唔該晒，係咪咁樣整㗎？啲嘢擺喺度得唔得？');
+  form.append('file', new Blob([wavData], { type: 'audio/wav' }), 'audio.wav');
 
-  return res.status(500).json({ error: '所有語音合成通道均失敗' });
+  const response = await fetch(`https://${groqHost}/openai/v1/audio/transcriptions`, {
+    method: 'POST',
+    headers: {
+      'Authorization': req.headers['authorization'] || '',
+    },
+    body: form,
+  });
+
+  res.status(response.status);
+  const text = await response.text();
+  res.send(text);
 }
