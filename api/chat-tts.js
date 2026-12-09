@@ -38,42 +38,60 @@ export default async function handler(req, res) {
   if (!geminiKey) return res.status(500).json({ error: '未設定 GEMINI_API_KEY' });
 
   const host = ['generativelanguage', 'googleapis', 'com'].join('.');
-  const promptText = persona ? `${persona}\n\n主人話：${question}` : question;
+  const openaiUrl = `https://${host}/v1beta/openai/chat/completions`;
   let replyText = '';
+  let lastErr = '';
 
   // =========================================================
-  // 階段 A：Google Gemini 2.5 Flash 極速思考（0.6 秒出字，廣東話最地道）
+  // 階段 A：自動輪詢 Google 免費極速主力模型（0.6 秒出字，絕不超時）
   // =========================================================
-  try {
-    const llmUrl = `https://${host}/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(geminiKey)}`;
-    const llmResp = await fetch(llmUrl, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        contents: [{ parts: [{ text: promptText }] }],
-        generationConfig: {
+  const candidateModels = [
+    'gemini-2.5-flash-lite',
+    'gemini-3-flash-preview',
+    'gemma-4-26b-a4b-it'
+  ];
+
+  const messages = [];
+  if (persona) messages.push({ role: 'system', content: persona });
+  messages.push({ role: 'user', content: question });
+
+  for (const model of candidateModels) {
+    try {
+      const llmResp = await fetch(openaiUrl, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${geminiKey}`
+        },
+        body: JSON.stringify({
+          model,
+          messages,
           temperature: 0.7,
-          maxOutputTokens: 256
+          max_tokens: 256
+        }),
+        signal: AbortSignal.timeout(5000)
+      });
+
+      if (llmResp.ok) {
+        const llmData = await llmResp.json();
+        const rawText = llmData?.choices?.[0]?.message?.content || '';
+        replyText = naturalizeCantonese(rawText);
+        if (replyText) {
+          console.log(`✅ 成功使用模型: ${model}`);
+          break;
         }
-      }),
-      signal: AbortSignal.timeout(8000)
-    });
-
-    if (!llmResp.ok) {
-      const errDetail = await llmResp.text();
-      return res.status(llmResp.status).json({ error: 'Gemini Flash 失敗', detail: errDetail });
+      } else {
+        lastErr = `${model} (${llmResp.status}): ${await llmResp.text()}`;
+        console.warn('⚠️ 模型切換:', lastErr);
+      }
+    } catch (err) {
+      lastErr = `${model} 異常: ${err.message}`;
+      console.warn('⚠️ 模型超時切換:', lastErr);
     }
-
-    const llmData = await llmResp.json();
-    const parts = llmData?.candidates?.[0]?.content?.parts || [];
-    const textPart = parts.find((p) => p.text && !p.thought) || parts[parts.length - 1];
-    replyText = naturalizeCantonese(textPart?.text || '');
-  } catch (err) {
-    return res.status(500).json({ error: '大腦連線異常', detail: err.message });
   }
 
   if (!replyText) {
-    return res.status(500).json({ error: '模型回傳空白內容' });
+    return res.status(502).json({ error: '所有大腦模型均失敗', detail: lastErr });
   }
 
   // 把文字回覆放入 Header 供 ESP32 顯示
