@@ -1,4 +1,9 @@
 {
+  "functions": {
+    "api/*.js": {
+      "maxDuration": 60
+    }
+  },
   "rewrites": [
     { "source": "/api/chat-tts", "destination": "/api/chat-tts.js" },
     { "source": "/api/tts", "destination": "/api/tts.js" },
