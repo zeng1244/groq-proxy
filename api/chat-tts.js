@@ -23,79 +23,80 @@ export default async function handler(req, res) {
   let lastErr = '';
 
   // =========================================================
-  // 階段 A1：輪詢 Google 現役免費模型（避開單一模型 429 限速）
+  // 階段 A1：嘗試 Google Gemini（設 3 秒超時防拖死）
   // =========================================================
   if (geminiKey) {
-    const models = ['gemma-4-26b-a4b-it', 'gemini-3-flash-preview'];
-    for (const m of models) {
-      try {
-        const llmPath = ['', 'v1beta', 'models', `${m}:generateContent`].join('/');
-        const llmUrl = `https://${gHost}${llmPath}?key=${encodeURIComponent(geminiKey)}`;
+    try {
+      const llmPath = ['', 'v1beta', 'models', 'gemma-4-31b-it:generateContent'].join('/');
+      const llmUrl = `https://${gHost}${llmPath}?key=${encodeURIComponent(geminiKey)}`;
 
-        const llmResp = await fetch(llmUrl, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            contents: [{ parts: [{ text: promptText }] }],
-            generationConfig: {
-              temperature: 0.7,
-              maxOutputTokens: 400
-            }
-          }),
-          signal: AbortSignal.timeout(6000)
-        });
+      const llmResp = await fetch(llmUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [{ parts: [{ text: promptText }] }],
+          generationConfig: {
+            temperature: 0.7,
+            maxOutputTokens: 400
+          }
+        }),
+        signal: AbortSignal.timeout(3000)
+      });
 
-        if (llmResp.ok) {
-          const llmData = await llmResp.json();
-          const parts = llmData?.candidates?.[0]?.content?.parts || [];
-          const textPart = parts.find((p) => p.text && !p.thought) || parts[parts.length - 1];
-          replyText = naturalizeCantonese(textPart?.text || '');
-          if (replyText) break;
-        } else {
-          lastErr += `${m}(${llmResp.status}) `;
-        }
-      } catch (err) {
-        lastErr += `${m}(timeout) `;
+      if (llmResp.ok) {
+        const llmData = await llmResp.json();
+        const parts = llmData?.candidates?.[0]?.content?.parts || [];
+        const textPart = parts.find((p) => p.text && !p.thought) || parts[parts.length - 1];
+        replyText = naturalizeCantonese(textPart?.text || '');
+      } else {
+        lastErr += `Google(${llmResp.status}) `;
       }
+    } catch (err) {
+      lastErr += `Google(${err.message}) `;
     }
   }
 
   // =========================================================
-  // 階段 A2：0.3 秒極速保底 Groq（用陣列拼接徹底消滅 404）
+  // 階段 A2：Groq 雙模型極速接力（openai/gpt-oss-20b ➔ llama-3.1-8b-instant）
   // =========================================================
   if (!replyText && groqKey) {
-    try {
-      const qHost = ['api', 'groq', 'com'].join('.');
-      const qPath = ['', 'openai', 'v1', 'chat', 'completions'].join('/');
-      const groqEndpoint = `https://${qHost}${qPath}`;
+    const qHost = ['api', 'groq', 'com'].join('.');
+    const qPath = ['', 'openai', 'v1', 'chat', 'completions'].join('/');
+    const groqEndpoint = `https://${qHost}${qPath}`;
 
-      const messages = [];
-      if (persona) messages.push({ role: 'system', content: persona });
-      messages.push({ role: 'user', content: question });
+    const messages = [];
+    if (persona) messages.push({ role: 'system', content: persona });
+    messages.push({ role: 'user', content: question });
 
-      const groqResp = await fetch(groqEndpoint, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${groqKey}`
-        },
-        body: JSON.stringify({
-          model: 'llama-3.1-8b-instant',
-          messages,
-          temperature: 0.7,
-          max_tokens: 300
-        }),
-        signal: AbortSignal.timeout(5000)
-      });
+    const groqModels = ['openai/gpt-oss-20b', 'llama-3.1-8b-instant'];
+    for (const gModel of groqModels) {
+      try {
+        const groqResp = await fetch(groqEndpoint, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${groqKey}`
+          },
+          body: JSON.stringify({
+            model: gModel,
+            messages,
+            temperature: 0.7,
+            max_tokens: 300
+          }),
+          signal: AbortSignal.timeout(5000)
+        });
 
-      if (groqResp.ok) {
-        const groqData = await groqResp.json();
-        replyText = naturalizeCantonese(groqData?.choices?.[0]?.message?.content || '');
-      } else {
-        lastErr += `| Groq(${groqResp.status})`;
+        if (groqResp.ok) {
+          const groqData = await groqResp.json();
+          replyText = naturalizeCantonese(groqData?.choices?.[0]?.message?.content || '');
+          if (replyText) break;
+        } else {
+          const errTxt = await groqResp.text();
+          lastErr += `| ${gModel}(${groqResp.status}:${errTxt.slice(0, 60)}) `;
+        }
+      } catch (err) {
+        lastErr += `| ${gModel}(${err.message}) `;
       }
-    } catch (err) {
-      lastErr += `| Groq(${err.message})`;
     }
   }
 
