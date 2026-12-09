@@ -57,7 +57,6 @@ export default async function handler(req, res) {
   if (geminiKey) {
     const geminiModels = [
       { name: 'gemini-3.5-flash-lite', timeout: 8000 },
-      { name: 'gemini-2.5-flash-lite', timeout: 8000 },
       { name: 'gemini-3.8-flash', timeout: 10000 }
     ];
 
