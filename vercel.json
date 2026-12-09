@@ -1,6 +1,7 @@
 {
   "rewrites": [
-    { "source": "/api/tts", "destination": "/api/tts" },
-    { "source": "/(.*)", "destination": "/api/proxy" }
+    { "source": "/api/chat-tts", "destination": "/api/chat-tts.js" },
+    { "source": "/api/tts", "destination": "/api/tts.js" },
+    { "source": "/(.*)", "destination": "/api/proxy.js" }
   ]
 }
