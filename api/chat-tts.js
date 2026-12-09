@@ -1,10 +1,5 @@
 import { EdgeTTS } from '@andresaya/edge-tts';
 
-// 延長 Vercel 單次執行上限至 30 秒，防止「思考＋語音」合計超過 10 秒被強制截斷
-export const config = {
-  maxDuration: 30,
-};
-
 function naturalizeCantonese(text) {
   return text
     .replace(/係你身邊/g, '喺你身邊')
