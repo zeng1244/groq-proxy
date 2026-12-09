@@ -46,47 +46,42 @@ export default async function handler(req, res) {
   messages.push({ role: 'user', content: question });
 
   // =========================================================
-  // 階段 A1：優先用 Google 免費極速模型（設 3.5 秒超時防拖死）
+  // 階段 A1：優先用 Google 極速主力模型（800 tokens 完整思考，不截斷）
   // =========================================================
   if (geminiKey) {
-    const candidateModels = ['gemini-2.5-flash-lite', 'gemini-3-flash-preview'];
-    for (const model of candidateModels) {
-      try {
-        const llmResp = await fetch(openaiUrl, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': `Bearer ${geminiKey}`
-          },
-          body: JSON.stringify({
-            model,
-            messages,
-            temperature: 0.7,
-            max_tokens: 200
-          }),
-          signal: AbortSignal.timeout(2500)
-        });
+    try {
+      const llmResp = await fetch(openaiUrl, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${geminiKey}`
+        },
+        body: JSON.stringify({
+          model: 'gemini-2.5-flash-lite',
+          messages,
+          temperature: 0.7,
+          max_tokens: 800
+        }),
+        signal: AbortSignal.timeout(8000)
+      });
 
-        if (llmResp.ok) {
-          const llmData = await llmResp.json();
-          replyText = naturalizeCantonese(llmData?.choices?.[0]?.message?.content || '');
-          if (replyText) break;
-        } else {
-          lastErr = `${model}(${llmResp.status})`;
-        }
-      } catch (err) {
-        lastErr = `${model}(timeout)`;
+      if (llmResp.ok) {
+        const llmData = await llmResp.json();
+        replyText = naturalizeCantonese(llmData?.choices?.[0]?.message?.content || '');
+      } else {
+        lastErr = `Gemini(${llmResp.status})`;
       }
+    } catch (err) {
+      lastErr = `Gemini(${err.message})`;
     }
   }
 
   // =========================================================
-  // 階段 A2：0.3 秒極速保底 Groq（徹底杜絕 502）
+  // 階段 A2：極速保底 Groq（連問爆頻率時自動頂上，徹底杜絕 502）
   // =========================================================
   if (!replyText && groqKey) {
     try {
       const groqUrl = 'https://' + ['api', 'groq', 'com'].join('.') + '/openai/v1/chat/completions';
-      
       const groqResp = await fetch(groqUrl, {
         method: 'POST',
         headers: {
@@ -97,9 +92,9 @@ export default async function handler(req, res) {
           model: 'llama-3.1-8b-instant',
           messages,
           temperature: 0.7,
-          max_tokens: 200
+          max_tokens: 800
         }),
-        signal: AbortSignal.timeout(3000)
+        signal: AbortSignal.timeout(6000)
       });
 
       if (groqResp.ok) {
@@ -120,7 +115,7 @@ export default async function handler(req, res) {
   res.setHeader('X-Reply-Text', encodeURIComponent(replyText));
 
   // =========================================================
-  // 階段 B1：Google Gemini TTS（標準 WAV 格式，100% 有聲）
+  // 階段 B1：Google Gemini TTS（標準 WAV 格式，15 秒充裕超時）
   // =========================================================
   if (geminiKey) {
     try {
@@ -143,7 +138,7 @@ export default async function handler(req, res) {
             }
           }
         }),
-        signal: AbortSignal.timeout(7000)
+        signal: AbortSignal.timeout(15000)
       });
 
       if (ttsResp.ok) {
@@ -163,7 +158,7 @@ export default async function handler(req, res) {
   }
 
   // =========================================================
-  // 階段 B2：保底 Edge-TTS
+  // 階段 B2：保底 Edge-TTS（微軟溫柔女聲 HiuMaanNeural）
   // =========================================================
   try {
     const tts = new EdgeTTS();
