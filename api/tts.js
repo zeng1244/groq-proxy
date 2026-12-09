@@ -1,13 +1,14 @@
   // 1. 第一順位：Google Gemini 原生情感少女語音
   if (geminiKey) {
     try {
-      const geminiUrl = 'https://' + ['generativelanguage', 'googleapis', 'com'].join('.') + '/v1beta/models/gemini-2.5-flash:generateContent';
+      const geminiUrl = 'https://' + ['generativelanguage', 'googleapis', 'com'].join('.') + '/v1beta/models/gemini-2.5-flash-preview-tts:generateContent';
       const payload = {
         contents: [
           {
             parts: [
               {
-                text: `請用自然、溫柔帶點可愛少女感嘅香港廣東話口語語氣讀出以下對白，要有真人呼吸同語氣起伏，唔好加任何多餘字句：\n${naturalText}`
+                // 專屬 TTS 模型必須直接傳入要朗讀的對白，不能加系統指令
+                text: naturalText
               }
             ]
           }
@@ -35,6 +36,7 @@
 
       if (!gResp.ok) {
         const errDetail = await gResp.text();
+        console.error('Gemini TTS 報錯:', gResp.status, errDetail);
         return res.status(gResp.status).json({ error: 'Gemini 報錯', detail: errDetail });
       }
 
@@ -49,9 +51,11 @@
         res.setHeader('X-TTS-Provider', 'Gemini-TTS');
         return res.status(200).send(wavBuffer);
       } else {
+        console.error('Gemini 無回傳音訊:', JSON.stringify(gData));
         return res.status(500).json({ error: 'Gemini 無回傳音訊', raw: gData });
       }
     } catch (err) {
+      console.error('Gemini 連線異常:', err.message);
       return res.status(500).json({ error: '連線異常', detail: err.message });
     }
   }
