@@ -36,8 +36,10 @@ export default async function handler(req, res) {
 
   const geminiKey = process.env.GEMINI_API_KEY;
   const groqKey = process.env.GROQ_API_KEY || clientGroqKey;
-  const host = ['generativelanguage', 'googleapis', 'com'].join('.');
-  const openaiUrl = `https://${host}/v1beta/openai/chat/completions`;
+  const gHost = ['generativelanguage', 'googleapis', 'com'].join('.');
+  const gPath = ['', 'v1beta', 'openai', 'chat', 'completions'].join('/');
+  const openaiUrl = `https://${gHost}${gPath}`;
+
   let replyText = '';
   let lastErr = '';
 
@@ -46,7 +48,7 @@ export default async function handler(req, res) {
   messages.push({ role: 'user', content: question });
 
   // =========================================================
-  // 階段 A1：優先用 Google 極速主力模型（800 tokens 完整思考，不截斷）
+  // 階段 A1：優先用 Google 極速主力模型（800 tokens 完整思考）
   // =========================================================
   if (geminiKey) {
     try {
@@ -77,11 +79,14 @@ export default async function handler(req, res) {
   }
 
   // =========================================================
-  // 階段 A2：極速保底 Groq（連問爆頻率時自動頂上，徹底杜絕 502）
+  // 階段 A2：極速保底 Groq（徹底杜絕 502）
   // =========================================================
   if (!replyText && groqKey) {
     try {
-      const groqUrl = 'https://' + ['api', 'groq', 'com'].join('.') + '/openai/v1/chat/completions';
+      const qHost = ['api', 'groq', 'com'].join('.');
+      const qPath = ['', 'openai', 'v1', 'chat', 'completions'].join('/');
+      const groqUrl = `https://${qHost}${qPath}`;
+
       const groqResp = await fetch(groqUrl, {
         method: 'POST',
         headers: {
@@ -119,7 +124,9 @@ export default async function handler(req, res) {
   // =========================================================
   if (geminiKey) {
     try {
-      const ttsUrl = `https://${host}/v1beta/models/gemini-2.5-flash-preview-tts:generateContent?key=${encodeURIComponent(geminiKey)}`;
+      const ttsPath = ['', 'v1beta', 'models', 'gemini-2.5-flash-preview-tts:generateContent'].join('/');
+      const ttsUrl = `https://${gHost}${ttsPath}?key=${encodeURIComponent(geminiKey)}`;
+
       const ttsResp = await fetch(ttsUrl, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
