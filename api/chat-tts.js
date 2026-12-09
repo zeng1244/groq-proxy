@@ -64,7 +64,7 @@ export default async function handler(req, res) {
             temperature: 0.7,
             max_tokens: 200
           }),
-          signal: AbortSignal.timeout(3500)
+          signal: AbortSignal.timeout(2500)
         });
 
         if (llmResp.ok) {
@@ -86,6 +86,7 @@ export default async function handler(req, res) {
   if (!replyText && groqKey) {
     try {
       const groqUrl = 'https://' + ['api', 'groq', 'com'].join('.') + '/openai/v1/chat/completions';
+      
       const groqResp = await fetch(groqUrl, {
         method: 'POST',
         headers: {
@@ -98,7 +99,7 @@ export default async function handler(req, res) {
           temperature: 0.7,
           max_tokens: 200
         }),
-        signal: AbortSignal.timeout(4000)
+        signal: AbortSignal.timeout(3000)
       });
 
       if (groqResp.ok) {
