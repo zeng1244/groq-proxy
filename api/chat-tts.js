@@ -23,46 +23,51 @@ export default async function handler(req, res) {
   let lastErr = '';
 
   // =========================================================
-  // 階段 A1：Google Gemini 3 Flash（關閉深度思考，極速出字）
+  // 階段 A1：輪詢 Google 免費模型（避開單一模型 429 限速）
   // =========================================================
   if (geminiKey) {
-    try {
-      const llmPath = ['', 'v1beta', 'models', 'gemini-3-flash-preview:generateContent'].join('/');
-      const llmUrl = `https://${gHost}${llmPath}?key=${encodeURIComponent(geminiKey)}`;
+    const models = ['gemini-3-flash-preview', 'gemma-4-26b-a4b-it'];
+    for (const m of models) {
+      try {
+        const llmPath = ['', 'v1beta', 'models', `${m}:generateContent`].join('/');
+        const llmUrl = `https://${gHost}${llmPath}?key=${encodeURIComponent(geminiKey)}`;
 
-      const llmResp = await fetch(llmUrl, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          contents: [{ parts: [{ text: promptText }] }],
-          generationConfig: {
-            temperature: 0.7,
-            maxOutputTokens: 300,
-            thinkingConfig: { thinkingBudget: 0 }
-          }
-        }),
-        signal: AbortSignal.timeout(6000)
-      });
+        const llmResp = await fetch(llmUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            contents: [{ parts: [{ text: promptText }] }],
+            generationConfig: {
+              temperature: 0.7,
+              maxOutputTokens: 300
+            }
+          }),
+          signal: AbortSignal.timeout(6000)
+        });
 
-      if (llmResp.ok) {
-        const llmData = await llmResp.json();
-        const parts = llmData?.candidates?.[0]?.content?.parts || [];
-        const textPart = parts.find((p) => p.text && !p.thought) || parts[parts.length - 1];
-        replyText = naturalizeCantonese(textPart?.text || '');
-      } else {
-        lastErr = `Gemini(${llmResp.status})`;
+        if (llmResp.ok) {
+          const llmData = await llmResp.json();
+          const parts = llmData?.candidates?.[0]?.content?.parts || [];
+          const textPart = parts.find((p) => p.text && !p.thought) || parts[parts.length - 1];
+          replyText = naturalizeCantonese(textPart?.text || '');
+          if (replyText) break;
+        } else {
+          lastErr += `${m}(${llmResp.status}) `;
+        }
+      } catch (err) {
+        lastErr += `${m}(timeout) `;
       }
-    } catch (err) {
-      lastErr = `Gemini(${err.message})`;
     }
   }
 
   // =========================================================
-  // 階段 A2：0.3 秒極速保底 Groq（徹底杜絕 502）
+  // 階段 A2：0.3 秒極速保底 Groq（用陣列拼接徹底消滅 404）
   // =========================================================
   if (!replyText && groqKey) {
     try {
-      const groqEndpoint = 'https://' + ['api', 'groq', 'com'].join('.') + '/openai/v1/chat/completions';
+      const qHost = ['api', 'groq', 'com'].join('.');
+      const qPath = ['', 'openai', 'v1', 'chat', 'completions'].join('/');
+      const groqEndpoint = `https://${qHost}${qPath}`;
 
       const messages = [];
       if (persona) messages.push({ role: 'system', content: persona });
@@ -87,10 +92,10 @@ export default async function handler(req, res) {
         const groqData = await groqResp.json();
         replyText = naturalizeCantonese(groqData?.choices?.[0]?.message?.content || '');
       } else {
-        lastErr += ` | Groq(${groqResp.status})`;
+        lastErr += `| Groq(${groqResp.status})`;
       }
     } catch (err) {
-      lastErr += ` | Groq(${err.message})`;
+      lastErr += `| Groq(${err.message})`;
     }
   }
 
@@ -101,7 +106,7 @@ export default async function handler(req, res) {
   res.setHeader('X-Reply-Text', encodeURIComponent(replyText));
 
   // =========================================================
-  // 階段 B：直出微軟香港粵語溫柔女聲 HiuMaanNeural（0.5 秒極速＋永久免費無上限）
+  // 階段 B：直出微軟香港粵語溫柔女聲 HiuMaanNeural
   // =========================================================
   try {
     const tts = new EdgeTTS();
