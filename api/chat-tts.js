@@ -124,3 +124,40 @@ export default async function handler(req, res) {
     return res.status(500).json({ error: '語音合成失敗', detail: err.message });
   }
 }
+  // =========================================================
+  // 階段 A2：0.3 秒極速保底 Groq（徹底杜絕 502）
+  // =========================================================
+  if (!replyText && groqKey) {
+    try {
+      const groqEndpoint = 'https://' + 'https://groq.com' + '/openai/v1/chat/completions';
+
+      const messages = [];
+      if (persona) messages.push({ role: 'system', content: persona });
+      messages.push({ role: 'user', content: question });
+
+      const groqResp = await fetch(groqEndpoint, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${groqKey}`
+        },
+        body: JSON.stringify({
+          model: 'llama-3.1-8b-instant',
+          messages,
+          temperature: 0.7,
+          max_tokens: 300
+        }),
+        signal: AbortSignal.timeout(5000)
+      });
+
+      if (groqResp.ok) {
+        const groqData = await groqResp.json();
+        replyText = naturalizeCantonese(groqData?.choices?.[0]?.message?.content || '');
+      } else {
+        lastErr += ` | Groq(${groqResp.status})`;
+      }
+    } catch (err) {
+      lastErr += ` | Groq(${err.message})`;
+    }
+  }
+
