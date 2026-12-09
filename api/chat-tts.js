@@ -23,10 +23,10 @@ export default async function handler(req, res) {
   let lastErr = '';
 
   // =========================================================
-  // 階段 A1：輪詢 Google 免費模型（避開單一模型 429 限速）
+  // 階段 A1：輪詢 Google 現役免費模型（避開單一模型 429 限速）
   // =========================================================
   if (geminiKey) {
-    const models = ['gemini-3-flash-preview', 'gemma-4-26b-a4b-it'];
+    const models = ['gemma-4-26b-a4b-it', 'gemini-3-flash-preview'];
     for (const m of models) {
       try {
         const llmPath = ['', 'v1beta', 'models', `${m}:generateContent`].join('/');
@@ -39,7 +39,7 @@ export default async function handler(req, res) {
             contents: [{ parts: [{ text: promptText }] }],
             generationConfig: {
               temperature: 0.7,
-              maxOutputTokens: 300
+              maxOutputTokens: 400
             }
           }),
           signal: AbortSignal.timeout(6000)
@@ -106,7 +106,7 @@ export default async function handler(req, res) {
   res.setHeader('X-Reply-Text', encodeURIComponent(replyText));
 
   // =========================================================
-  // 階段 B：直出微軟香港粵語溫柔女聲 HiuMaanNeural
+  // 階段 B：直出微軟香港粵語溫柔女聲 HiuMaanNeural（永久免費無上限）
   // =========================================================
   try {
     const tts = new EdgeTTS();
