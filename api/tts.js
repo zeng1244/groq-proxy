@@ -1,8 +1,8 @@
   // 1. 第一順位：Google Gemini 原生情感少女語音
   if (geminiKey) {
     try {
-      const geminiUrl = 'https://' + ['generativelanguage', 'googleapis', 'com'].join('.') + '/v1beta/models/gemini-2.5-flash-preview-tts:generateContent';
-      const payload = {
+    const geminiUrl = 'https://' + ['generativelanguage', 'googleapis', 'com'].join('.') + `/v1beta/models/gemini-2.5-flash-preview-tts:generateContent?key=${encodeURIComponent(geminiKey)}`;
+    const payload = {
         contents: [
           {
             parts: [
