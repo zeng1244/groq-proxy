@@ -1,33 +1,9 @@
-import { EdgeTTS } from '@andresaya/edge-tts';
-
-function naturalizeCantonese(text) {
-  return text
-    .replace(/係你身邊/g, '喺你身邊')
-    .replace(/係度/g, '喺度')
-    .replace(/係屋企/g, '喺屋企')
-    .replace(/[*#_~]/g, '')
-    .trim();
-}
-
-export default async function handler(req, res) {
-  if (req.method !== 'POST') return res.status(405).send('Method Not Allowed');
-
-  const { question, persona, groqKey: clientGroqKey } = req.body || {};
-  if (!question) return res.status(400).json({ error: '缺少問題內容' });
-
-  const geminiKey = process.env.GEMINI_API_KEY;
-  const groqKey = process.env.GROQ_API_KEY || clientGroqKey;
-  const gHost = ['generativelanguage', 'googleapis', 'com'].join('.');
-  const promptText = persona ? `${persona}\n\n主人話：${question}` : question;
-  let replyText = '';
-  let lastErr = '';
-
   // =========================================================
-  // 階段 A1：嘗試 Google Gemini（設 3 秒超時防拖死）
+  // 階段 A1：嘗試 Google Gemini（改用極速模型並放寬至 6 秒超時）
   // =========================================================
   if (geminiKey) {
     try {
-      const llmPath = ['', 'v1beta', 'models', 'gemma-4-31b-it:generateContent'].join('/');
+      const llmPath = ['', 'v1beta', 'models', 'gemini-2.5-flash:generateContent'].join('/');
       const llmUrl = `https://${gHost}${llmPath}?key=${encodeURIComponent(geminiKey)}`;
 
       const llmResp = await fetch(llmUrl, {
@@ -37,10 +13,10 @@ export default async function handler(req, res) {
           contents: [{ parts: [{ text: promptText }] }],
           generationConfig: {
             temperature: 0.7,
-            maxOutputTokens: 400
+            maxOutputTokens: 500
           }
         }),
-        signal: AbortSignal.timeout(3000)
+        signal: AbortSignal.timeout(6000)
       });
 
       if (llmResp.ok) {
@@ -49,7 +25,8 @@ export default async function handler(req, res) {
         const textPart = parts.find((p) => p.text && !p.thought) || parts[parts.length - 1];
         replyText = naturalizeCantonese(textPart?.text || '');
       } else {
-        lastErr += `Google(${llmResp.status}) `;
+        const errTxt = await llmResp.text();
+        lastErr += `Google(${llmResp.status}:${errTxt.slice(0, 60)}) `;
       }
     } catch (err) {
       lastErr += `Google(${err.message}) `;
@@ -57,7 +34,7 @@ export default async function handler(req, res) {
   }
 
   // =========================================================
-  // 階段 A2：Groq 雙模型極速接力（openai/gpt-oss-20b ➔ llama-3.1-8b-instant）
+  // 階段 A2：Groq 雙模型極速接力（修正 gpt-oss-20b 思考耗盡問題）
   // =========================================================
   if (!replyText && groqKey) {
     const qHost = ['api', 'groq', 'com'].join('.');
@@ -68,22 +45,27 @@ export default async function handler(req, res) {
     if (persona) messages.push({ role: 'system', content: persona });
     messages.push({ role: 'user', content: question });
 
-    const groqModels = ['openai/gpt-oss-20b', 'llama-3.1-8b-instant'];
+    const groqModels = ['openai/gpt-oss-20b', 'llama-3.3-70b-versatile'];
     for (const gModel of groqModels) {
       try {
+        const payload = {
+          model: gModel,
+          messages,
+          temperature: 0.7,
+          max_tokens: 1024
+        };
+        if (gModel.includes('gpt-oss')) {
+          payload.reasoning_effort = 'low';
+        }
+
         const groqResp = await fetch(groqEndpoint, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
             'Authorization': `Bearer ${groqKey}`
           },
-          body: JSON.stringify({
-            model: gModel,
-            messages,
-            temperature: 0.7,
-            max_tokens: 300
-          }),
-          signal: AbortSignal.timeout(5000)
+          body: JSON.stringify(payload),
+          signal: AbortSignal.timeout(6000)
         });
 
         if (groqResp.ok) {
@@ -99,32 +81,3 @@ export default async function handler(req, res) {
       }
     }
   }
-
-  if (!replyText) {
-    return res.status(502).json({ error: '所有大腦模型均失敗', detail: lastErr });
-  }
-
-  res.setHeader('X-Reply-Text', encodeURIComponent(replyText));
-
-  // =========================================================
-  // 階段 B：直出微軟香港粵語溫柔女聲 HiuMaanNeural（永久免費無上限）
-  // =========================================================
-  try {
-    const tts = new EdgeTTS();
-    await tts.synthesize(replyText, 'zh-HK-HiuMaanNeural', {
-      rate: '-4%',
-      volume: '+0%',
-      pitch: '+0Hz'
-    });
-
-    const audioBuffer = tts.toBuffer();
-    if (audioBuffer && audioBuffer.length > 100) {
-      res.setHeader('Content-Type', 'audio/mpeg');
-      res.setHeader('Content-Length', audioBuffer.length);
-      res.setHeader('X-TTS-Provider', 'Edge-TTS-HiuMaan');
-      return res.status(200).send(audioBuffer);
-    }
-  } catch (err) {
-    return res.status(500).json({ error: '語音合成失敗', detail: err.message });
-  }
-}
