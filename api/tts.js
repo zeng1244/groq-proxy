@@ -70,7 +70,7 @@ export default async function handler(req, res) {
   }
 
   try {
-    const geminiUrl = 'https://googleapis.com';
+    const geminiUrl = 'https://' + ['generativelanguage', 'googleapis', 'com'].join('.') + '/v1beta/models/gemini-2.5-flash-preview-tts:generateContent';
     const payload = {
       contents: [
         {
