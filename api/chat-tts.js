@@ -37,55 +37,59 @@ export default async function handler(req, res) {
   const geminiKey = process.env.GEMINI_API_KEY;
   const groqKey = process.env.GROQ_API_KEY || clientGroqKey;
   const gHost = ['generativelanguage', 'googleapis', 'com'].join('.');
-  const gPath = ['', 'v1beta', 'openai', 'chat', 'completions'].join('/');
-  const openaiUrl = `https://${gHost}${gPath}`;
-
   let replyText = '';
   let lastErr = '';
 
-  const messages = [];
-  if (persona) messages.push({ role: 'system', content: persona });
-  messages.push({ role: 'user', content: question });
-
   // =========================================================
-  // 階段 A1：優先用 Google 極速主力模型（800 tokens 完整思考）
+  // 階段 A1：使用與 TTS 相同的 Google 原生端點（100% 兼容 AQ. 金鑰）
   // =========================================================
   if (geminiKey) {
     try {
-      const llmResp = await fetch(openaiUrl, {
+      const llmPath = ['', 'v1beta', 'models', 'gemini-2.5-flash-lite:generateContent'].join('/');
+      const llmUrl = `https://${gHost}${llmPath}?key=${encodeURIComponent(geminiKey)}`;
+      const promptText = persona ? `${persona}\n\n主人話：${question}` : question;
+
+      const llmResp = await fetch(llmUrl, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${geminiKey}`
-        },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          model: 'gemini-2.5-flash-lite',
-          messages,
-          temperature: 0.7,
-          max_tokens: 800
+          contents: [{ parts: [{ text: promptText }] }],
+          generationConfig: {
+            temperature: 0.7,
+            maxOutputTokens: 800
+          }
         }),
         signal: AbortSignal.timeout(8000)
       });
 
       if (llmResp.ok) {
         const llmData = await llmResp.json();
-        replyText = naturalizeCantonese(llmData?.choices?.[0]?.message?.content || '');
+        const parts = llmData?.candidates?.[0]?.content?.parts || [];
+        const textPart = parts.find((p) => p.text && !p.thought) || parts[parts.length - 1];
+        replyText = naturalizeCantonese(textPart?.text || '');
       } else {
-        lastErr = `Gemini(${llmResp.status})`;
+        const errBody = await llmResp.text();
+        lastErr = `Gemini(${llmResp.status}): ${errBody}`;
+        console.error('❌ Gemini 失敗:', lastErr);
       }
     } catch (err) {
-      lastErr = `Gemini(${err.message})`;
+      lastErr = `Gemini異常: ${err.message}`;
+      console.error('❌ Gemini 異常:', err.message);
     }
   }
 
   // =========================================================
-  // 階段 A2：極速保底 Groq（徹底杜絕 502）
+  // 階段 A2：極速保底 Groq
   // =========================================================
   if (!replyText && groqKey) {
     try {
       const qHost = ['api', 'groq', 'com'].join('.');
       const qPath = ['', 'openai', 'v1', 'chat', 'completions'].join('/');
       const groqUrl = `https://${qHost}${qPath}`;
+
+      const messages = [];
+      if (persona) messages.push({ role: 'system', content: persona });
+      messages.push({ role: 'user', content: question });
 
       const groqResp = await fetch(groqUrl, {
         method: 'POST',
@@ -106,10 +110,13 @@ export default async function handler(req, res) {
         const groqData = await groqResp.json();
         replyText = naturalizeCantonese(groqData?.choices?.[0]?.message?.content || '');
       } else {
-        lastErr += ` | Groq(${groqResp.status})`;
+        const gErrBody = await groqResp.text();
+        lastErr += ` | Groq(${groqResp.status}): ${gErrBody}`;
+        console.error('❌ Groq 失敗:', gErrBody);
       }
     } catch (err) {
-      lastErr += ` | Groq(${err.message})`;
+      lastErr += ` | Groq異常: ${err.message}`;
+      console.error('❌ Groq 異常:', err.message);
     }
   }
 
@@ -120,7 +127,7 @@ export default async function handler(req, res) {
   res.setHeader('X-Reply-Text', encodeURIComponent(replyText));
 
   // =========================================================
-  // 階段 B1：Google Gemini TTS（標準 WAV 格式，15 秒充裕超時）
+  // 階段 B1：Google Gemini TTS（標準 WAV 格式，100% 有聲）
   // =========================================================
   if (geminiKey) {
     try {
