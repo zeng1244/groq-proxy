@@ -42,7 +42,7 @@ export default async function handler(req, res) {
   let replyText = '';
 
   // =========================================================
-  // 階段 A1：優先用 Google Gemma 4 31B（關閉深度思考以防超時，每日 14,400 次免費）
+  // 階段 A1：優先用 Google Gemma 4 31B（每日 14,400 次免費，不帶 thinkingConfig）
   // =========================================================
   try {
     const gemmaUrl = `https://${host}/v1beta/models/gemma-4-31b-it:generateContent?key=${encodeURIComponent(geminiKey)}`;
@@ -53,53 +53,51 @@ export default async function handler(req, res) {
         contents: [{ parts: [{ text: promptText }] }],
         generationConfig: {
           temperature: 0.7,
-          maxOutputTokens: 512,
-          thinkingConfig: { thinkingBudget: 0 }
+          maxOutputTokens: 1024
         }
       }),
-      signal: AbortSignal.timeout(7000)
+      signal: AbortSignal.timeout(8000)
     });
 
     if (gemmaResp.ok) {
       const gemmaData = await gemmaResp.json();
       const parts = gemmaData?.candidates?.[0]?.content?.parts || [];
-      const textPart = parts.find((p) => p.text && !p.thought) || parts[0];
+      const textPart = parts.find((p) => p.text && !p.thought) || parts[parts.length - 1];
       replyText = naturalizeCantonese(textPart?.text || '');
     } else {
-      console.warn('Gemma 31B 失敗，切換 Gemini Flash:', gemmaResp.status, await gemmaResp.text());
+      console.warn('Gemma 4 31B 失敗，切換 Gemma 3 27B:', gemmaResp.status, await gemmaResp.text());
     }
   } catch (err) {
-    console.warn('Gemma 31B 超時或異常，切換 Gemini Flash:', err.message);
+    console.warn('Gemma 4 31B 異常，切換 Gemma 3 27B:', err.message);
   }
 
   // =========================================================
-  // 階段 A2：大腦自動備援 Google Gemini 2.5 Flash（極速 0.6 秒出字）
+  // 階段 A2：大腦自動備援 Google Gemma 3 27B（同樣每日 14,400 次免費）
   // =========================================================
   if (!replyText) {
     try {
-      const flashUrl = `https://${host}/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(geminiKey)}`;
-      const flashResp = await fetch(flashUrl, {
+      const backupUrl = `https://${host}/v1beta/models/gemma-3-27b-it:generateContent?key=${encodeURIComponent(geminiKey)}`;
+      const backupResp = await fetch(backupUrl, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           contents: [{ parts: [{ text: promptText }] }],
           generationConfig: {
             temperature: 0.7,
-            maxOutputTokens: 512,
-            thinkingConfig: { thinkingBudget: 0 }
+            maxOutputTokens: 512
           }
         }),
         signal: AbortSignal.timeout(8000)
       });
 
-      if (!flashResp.ok) {
-        const errDetail = await flashResp.text();
-        return res.status(flashResp.status).json({ error: '大腦模型全部失敗', detail: errDetail });
+      if (!backupResp.ok) {
+        const errDetail = await backupResp.text();
+        return res.status(backupResp.status).json({ error: '大腦模型全部失敗', detail: errDetail });
       }
 
-      const flashData = await flashResp.json();
-      const parts = flashData?.candidates?.[0]?.content?.parts || [];
-      const textPart = parts.find((p) => p.text && !p.thought) || parts[0];
+      const backupData = await backupResp.json();
+      const parts = backupData?.candidates?.[0]?.content?.parts || [];
+      const textPart = parts.find((p) => p.text && !p.thought) || parts[parts.length - 1];
       replyText = naturalizeCantonese(textPart?.text || '');
     } catch (err) {
       return res.status(500).json({ error: '大腦連線異常', detail: err.message });
