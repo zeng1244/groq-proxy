@@ -24,40 +24,46 @@ export default async function handler(req, res) {
   let llmProvider = '';
 
   // =========================================================
-  // 階段 A1：嘗試 Google Gemini（極速模型並設 6 秒超時）
+  // 階段 A1：嘗試 Google Gemini 最新一代雙模型接力
   // =========================================================
   if (geminiKey) {
-    try {
-      const llmPath = ['', 'v1beta', 'models', 'gemini-2.5-flash:generateContent'].join('/');
-      const llmUrl = `https://${gHost}${llmPath}?key=${encodeURIComponent(geminiKey)}`;
+    const geminiModels = ['gemini-3-flash-preview', 'gemini-3.1-flash-lite-preview'];
+    for (const gemModel of geminiModels) {
+      try {
+        const llmPath = ['', 'v1beta', 'models', `${gemModel}:generateContent`].join('/');
+        const llmUrl = `https://${gHost}${llmPath}?key=${encodeURIComponent(geminiKey)}`;
 
-      const llmResp = await fetch(llmUrl, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          contents: [{ parts: [{ text: promptText }] }],
-          generationConfig: {
-            temperature: 0.7,
-            maxOutputTokens: 500
+        const llmResp = await fetch(llmUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            contents: [{ parts: [{ text: promptText }] }],
+            generationConfig: {
+              temperature: 0.7,
+              maxOutputTokens: 500
+            }
+          }),
+          signal: AbortSignal.timeout(6000)
+        });
+
+        if (llmResp.ok) {
+          const llmData = await llmResp.json();
+          const parts = llmData?.candidates?.[0]?.content?.parts || [];
+          const textPart = parts.find((p) => p.text && !p.thought) || parts[parts.length - 1];
+          replyText = naturalizeCantonese(textPart?.text || '');
+          if (replyText) {
+            llmProvider = `Google-${gemModel}`;
+            break;
           }
-        }),
-        signal: AbortSignal.timeout(6000)
-      });
-
-      if (llmResp.ok) {
-        const llmData = await llmResp.json();
-        const parts = llmData?.candidates?.[0]?.content?.parts || [];
-        const textPart = parts.find((p) => p.text && !p.thought) || parts[parts.length - 1];
-        replyText = naturalizeCantonese(textPart?.text || '');
-        if (replyText) llmProvider = 'Google-Gemini-2.5-Flash';
-      } else {
-        const errTxt = await llmResp.text();
-        lastErr += `Google(${llmResp.status}:${errTxt.slice(0, 100)}) `;
-        console.error('❌ Google Gemini HTTP 失敗:', llmResp.status, errTxt.slice(0, 200));
+        } else {
+          const errTxt = await llmResp.text();
+          lastErr += `Google-${gemModel}(${llmResp.status}:${errTxt.slice(0, 80)}) `;
+          console.error(`❌ Google ${gemModel} 失敗:`, llmResp.status, errTxt.slice(0, 150));
+        }
+      } catch (err) {
+        lastErr += `Google-${gemModel}(${err.message}) `;
+        console.error(`❌ Google ${gemModel} 異常:`, err.message);
       }
-    } catch (err) {
-      lastErr += `Google(${err.message}) `;
-      console.error('❌ Google Gemini 連線異常:', err.message);
     }
   } else {
     console.warn('⚠️ 環境變數 GEMINI_API_KEY 為空，直接跳過 Google');
