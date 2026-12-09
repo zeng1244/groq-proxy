@@ -23,7 +23,7 @@ export default async function handler(req, res) {
   let lastErr = '';
 
   // =========================================================
-  // 階段 A1：嘗試 Google Gemini（改用極速模型並設 6 秒超時）
+  // 階段 A1：嘗試 Google Gemini（極速模型並設 6 秒超時）
   // =========================================================
   if (geminiKey) {
     try {
