@@ -21,6 +21,7 @@ export default async function handler(req, res) {
   const promptText = persona ? `${persona}\n\n主人話：${question}` : question;
   let replyText = '';
   let lastErr = '';
+  let llmProvider = '';
 
   // =========================================================
   // 階段 A1：嘗試 Google Gemini（極速模型並設 6 秒超時）
@@ -48,13 +49,18 @@ export default async function handler(req, res) {
         const parts = llmData?.candidates?.[0]?.content?.parts || [];
         const textPart = parts.find((p) => p.text && !p.thought) || parts[parts.length - 1];
         replyText = naturalizeCantonese(textPart?.text || '');
+        if (replyText) llmProvider = 'Google-Gemini-2.5-Flash';
       } else {
         const errTxt = await llmResp.text();
-        lastErr += `Google(${llmResp.status}:${errTxt.slice(0, 60)}) `;
+        lastErr += `Google(${llmResp.status}:${errTxt.slice(0, 100)}) `;
+        console.error('❌ Google Gemini HTTP 失敗:', llmResp.status, errTxt.slice(0, 200));
       }
     } catch (err) {
       lastErr += `Google(${err.message}) `;
+      console.error('❌ Google Gemini 連線異常:', err.message);
     }
+  } else {
+    console.warn('⚠️ 環境變數 GEMINI_API_KEY 為空，直接跳過 Google');
   }
 
   // =========================================================
@@ -95,7 +101,10 @@ export default async function handler(req, res) {
         if (groqResp.ok) {
           const groqData = await groqResp.json();
           replyText = naturalizeCantonese(groqData?.choices?.[0]?.message?.content || '');
-          if (replyText) break;
+          if (replyText) {
+            llmProvider = `Groq-${gModel}`;
+            break;
+          }
         } else {
           const errTxt = await groqResp.text();
           lastErr += `| ${gModel}(${groqResp.status}:${errTxt.slice(0, 60)}) `;
@@ -110,6 +119,8 @@ export default async function handler(req, res) {
     return res.status(502).json({ error: '所有大腦模型均失敗', detail: lastErr });
   }
 
+  console.log(`✅ 本次對話使用模型: ${llmProvider}`);
+  res.setHeader('X-LLM-Provider', llmProvider);
   res.setHeader('X-Reply-Text', encodeURIComponent(replyText));
 
   const cleanTtsText = replyText
