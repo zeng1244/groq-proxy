@@ -5,12 +5,11 @@ function naturalizeCantonese(text) {
     .replace(/係你身邊/g, '喺你身邊')
     .replace(/係度/g, '喺度')
     .replace(/係屋企/g, '喺屋企')
-    .replace(/<think>[\s\S]*?<\/think>/g, '') // 過濾可能出現的思考標籤
+    .replace(/<think>[\s\S]*?<\/think>/g, '')
     .replace(/[*#_~`]/g, '')
     .trim();
 }
 
-// 將長文本按標點或字數切分，避免 Google TTS 超過 200 字元上限報錯
 function splitTextForTts(text, maxLen = 160) {
   const chunks = [];
   let current = '';
@@ -36,10 +35,10 @@ export default async function handler(req, res) {
   if (!question) return res.status(400).json({ error: '缺少問題內容' });
 
   const geminiKey = process.env.GEMINI_API_KEY;
-  const groqKey = process.env.GROQ_API_KEY;
+  const groqKey = process.env.GROQ_API_KEY || process.env.GROQ_KEY || '';
 
   if (!geminiKey && !groqKey) {
-    return res.status(500).json({ error: 'Vercel 環境變數缺少 GEMINI_API_KEY 或 GROQ_API_KEY' });
+    return res.status(500).json({ error: 'Vercel 環境變數缺少 GEMINI_API_KEY' });
   }
 
   const gHost = ['generativelanguage', 'googleapis', 'com'].join('.');
@@ -53,12 +52,13 @@ export default async function handler(req, res) {
   let llmProvider = '';
 
   // =========================================================
-  // 階段 A1：Google Gemini 極速通道（優先用 3.5-flash-lite 並強制關閉思考）
+  // 階段 A1：Google Gemini 三模型接力（移除會引發 400 的 thinkingConfig）
   // =========================================================
   if (geminiKey) {
     const geminiModels = [
       { name: 'gemini-3.5-flash-lite', timeout: 8000 },
-      { name: 'gemini-3.8-flash', timeout: 8000 }
+      { name: 'gemini-2.5-flash-lite', timeout: 8000 },
+      { name: 'gemini-3.8-flash', timeout: 10000 }
     ];
 
     for (const item of geminiModels) {
@@ -73,10 +73,7 @@ export default async function handler(req, res) {
             contents: [{ parts: [{ text: promptText }] }],
             generationConfig: {
               temperature: 0.7,
-              maxOutputTokens: 350,
-              thinkingConfig: {
-                thinkingBudget: 0 // 強制關閉深度思考，確保 1 秒內秒回
-              }
+              maxOutputTokens: 350
             }
           }),
           signal: AbortSignal.timeout(item.timeout)
@@ -104,7 +101,7 @@ export default async function handler(req, res) {
   }
 
   // =========================================================
-  // 階段 A2：Groq 雙引擎極速備援（當 Google 503 高負載或限流時自動接手）
+  // 階段 A2：Groq 極速備援（若有設定 GROQ_API_KEY 則自動接手）
   // =========================================================
   if (!replyText && groqKey) {
     const groqHost = ['api', 'groq', 'com'].join('.');
