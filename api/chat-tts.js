@@ -29,7 +29,7 @@ export default async function handler(req, res) {
   // =========================================================
   // 階段 A：純 Google Gemini 最新一代雙模型接力（完全不耗 Groq 額度）
   // =========================================================
-  const geminiModels = ['gemini-3-flash-preview', 'gemini-3.1-flash-lite-preview'];
+  const geminiModels = ['gemma-4-31b-it'];
   for (const gemModel of geminiModels) {
     try {
       const llmPath = ['', 'v1beta', 'models', `${gemModel}:generateContent`].join('/');
