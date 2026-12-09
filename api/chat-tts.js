@@ -35,36 +35,71 @@ export default async function handler(req, res) {
   if (!question) return res.status(400).json({ error: '缺少問題內容' });
 
   const geminiKey = process.env.GEMINI_API_KEY;
-  if (!geminiKey) return res.status(500).json({ error: '未設定 GEMINI_API_KEY' });
-
+  const groqKey = process.env.GROQ_API_KEY;
   const host = ['generativelanguage', 'googleapis', 'com'].join('.');
   const openaiUrl = `https://${host}/v1beta/openai/chat/completions`;
   let replyText = '';
   let lastErr = '';
 
-  // =========================================================
-  // 階段 A：自動輪詢 Google 免費極速主力模型（0.6 秒出字，絕不超時）
-  // =========================================================
-  const candidateModels = [
-    'gemini-2.5-flash-lite',
-    'gemini-3-flash-preview',
-    'gemma-4-26b-a4b-it'
-  ];
-
   const messages = [];
   if (persona) messages.push({ role: 'system', content: persona });
   messages.push({ role: 'user', content: question });
 
-  for (const model of candidateModels) {
+  // =========================================================
+  // 階段 A1：優先輪詢 Google 免費極速模型（26B+ 級別）
+  // =========================================================
+  if (geminiKey) {
+    const candidateModels = [
+      'gemini-2.5-flash-lite',
+      'gemini-3-flash-preview',
+      'gemma-4-26b-a4b-it'
+    ];
+
+    for (const model of candidateModels) {
+      try {
+        const llmResp = await fetch(openaiUrl, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${geminiKey}`
+          },
+          body: JSON.stringify({
+            model,
+            messages,
+            temperature: 0.7,
+            max_tokens: 256
+          }),
+          signal: AbortSignal.timeout(5000)
+        });
+
+        if (llmResp.ok) {
+          const llmData = await llmResp.json();
+          const rawText = llmData?.choices?.[0]?.message?.content || '';
+          replyText = naturalizeCantonese(rawText);
+          if (replyText) break;
+        } else {
+          lastErr = `${model} (${llmResp.status})`;
+        }
+      } catch (err) {
+        lastErr = `${model} 超時`;
+      }
+    }
+  }
+
+  // =========================================================
+  // 階段 A2：防連按頻率限制保底（Google 限速時自動切換 Groq 每日 14,400 次額度）
+  // =========================================================
+  if (!replyText && groqKey) {
     try {
-      const llmResp = await fetch(openaiUrl, {
+      const groqUrl = 'https://' + ['api', 'groq', 'com'].join('.') + '/openai/v1/chat/completions';
+      const groqResp = await fetch(groqUrl, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'Authorization': `Bearer ${geminiKey}`
+          'Authorization': `Bearer ${groqKey}`
         },
         body: JSON.stringify({
-          model,
+          model: 'llama-3.1-8b-instant',
           messages,
           temperature: 0.7,
           max_tokens: 256
@@ -72,21 +107,12 @@ export default async function handler(req, res) {
         signal: AbortSignal.timeout(5000)
       });
 
-      if (llmResp.ok) {
-        const llmData = await llmResp.json();
-        const rawText = llmData?.choices?.[0]?.message?.content || '';
-        replyText = naturalizeCantonese(rawText);
-        if (replyText) {
-          console.log(`✅ 成功使用模型: ${model}`);
-          break;
-        }
-      } else {
-        lastErr = `${model} (${llmResp.status}): ${await llmResp.text()}`;
-        console.warn('⚠️ 模型切換:', lastErr);
+      if (groqResp.ok) {
+        const groqData = await groqResp.json();
+        replyText = naturalizeCantonese(groqData?.choices?.[0]?.message?.content || '');
       }
     } catch (err) {
-      lastErr = `${model} 異常: ${err.message}`;
-      console.warn('⚠️ 模型超時切換:', lastErr);
+      lastErr += ` | Groq 異常: ${err.message}`;
     }
   }
 
@@ -94,48 +120,49 @@ export default async function handler(req, res) {
     return res.status(502).json({ error: '所有大腦模型均失敗', detail: lastErr });
   }
 
-  // 把文字回覆放入 Header 供 ESP32 顯示
   res.setHeader('X-Reply-Text', encodeURIComponent(replyText));
 
   // =========================================================
   // 階段 B1：Google Gemini TTS 生成自然女聲（滿額自動切換 Edge-TTS）
   // =========================================================
-  try {
-    const ttsUrl = `https://${host}/v1beta/models/gemini-2.5-flash-preview-tts:generateContent?key=${encodeURIComponent(geminiKey)}`;
-    const ttsResp = await fetch(ttsUrl, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        contents: [
-          {
-            parts: [{ text: `Read aloud naturally in casual, everyday Hong Kong Cantonese: "${replyText}"` }]
-          }
-        ],
-        generationConfig: {
-          responseModalities: ['AUDIO'],
-          speechConfig: {
-            voiceConfig: {
-              prebuiltVoiceConfig: { voiceName: 'Aoede' }
+  if (geminiKey) {
+    try {
+      const ttsUrl = `https://${host}/v1beta/models/gemini-2.5-flash-preview-tts:generateContent?key=${encodeURIComponent(geminiKey)}`;
+      const ttsResp = await fetch(ttsUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [
+            {
+              parts: [{ text: `Read aloud naturally in casual, everyday Hong Kong Cantonese: "${replyText}"` }]
+            }
+          ],
+          generationConfig: {
+            responseModalities: ['AUDIO'],
+            speechConfig: {
+              voiceConfig: {
+                prebuiltVoiceConfig: { voiceName: 'Aoede' }
+              }
             }
           }
-        }
-      }),
-      signal: AbortSignal.timeout(8000)
-    });
+        }),
+        signal: AbortSignal.timeout(7000)
+      });
 
-    if (ttsResp.ok) {
-      const ttsData = await ttsResp.json();
-      const inlineData = ttsData?.candidates?.[0]?.content?.parts?.[0]?.inlineData;
-      if (inlineData && inlineData.data) {
-        const wavBuffer = buildWavFromPcm(Buffer.from(inlineData.data, 'base64'), 24000);
-        res.setHeader('Content-Type', 'audio/wav');
-        res.setHeader('Content-Length', wavBuffer.length);
-        res.setHeader('X-TTS-Provider', 'Gemini-TTS');
-        return res.status(200).send(wavBuffer);
+      if (ttsResp.ok) {
+        const ttsData = await ttsResp.json();
+        const inlineData = ttsData?.candidates?.[0]?.content?.parts?.[0]?.inlineData;
+        if (inlineData && inlineData.data) {
+          const wavBuffer = buildWavFromPcm(Buffer.from(inlineData.data, 'base64'), 24000);
+          res.setHeader('Content-Type', 'audio/wav');
+          res.setHeader('Content-Length', wavBuffer.length);
+          res.setHeader('X-TTS-Provider', 'Gemini-TTS');
+          return res.status(200).send(wavBuffer);
+        }
       }
+    } catch (err) {
+      // 滿額或超時無縫切換 Edge-TTS
     }
-  } catch (err) {
-    // Gemini TTS 額度用完或超時，無縫進入 Edge-TTS 保底
   }
 
   // =========================================================
