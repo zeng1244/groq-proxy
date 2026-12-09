@@ -53,7 +53,7 @@ export default async function handler(req, res) {
   // 階段 A：最新現役模型接力（極速 Flash 優先 + Gemma 備援）
   // =========================================================
   const geminiModels = [
-    { name: 'gemini-3.8-flash', timeout: 6500 },
+    { name: 'gemini-3.8-flash', timeout: 10000 },
     { name: 'gemini-3.5-flash-lite', timeout: 6000 },
     
     //{ name: 'gemma-4-31b-it', timeout: 20000 }
