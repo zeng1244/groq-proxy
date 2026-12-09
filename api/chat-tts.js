@@ -5,8 +5,27 @@ function naturalizeCantonese(text) {
     .replace(/係你身邊/g, '喺你身邊')
     .replace(/係度/g, '喺度')
     .replace(/係屋企/g, '喺屋企')
-    .replace(/[*#_~]/g, '')
+    .replace(/[*#_~`]/g, '')
     .trim();
+}
+
+// 將長文本按標點或字數切分，避免 Google TTS 超過 200 字元上限報錯
+function splitTextForTts(text, maxLen = 160) {
+  const chunks = [];
+  let current = '';
+  const sentences = text.split(/([，。！？；、,.!?;])/);
+
+  for (const part of sentences) {
+    if (!part) continue;
+    if ((current + part).length <= maxLen) {
+      current += part;
+    } else {
+      if (current.trim()) chunks.push(current.trim());
+      current = part.length > maxLen ? part.slice(0, maxLen) : part;
+    }
+  }
+  if (current.trim()) chunks.push(current.trim());
+  return chunks.length > 0 ? chunks : [text.slice(0, maxLen)];
 }
 
 export default async function handler(req, res) {
@@ -21,18 +40,27 @@ export default async function handler(req, res) {
   }
 
   const gHost = ['generativelanguage', 'googleapis', 'com'].join('.');
-  const promptText = persona ? `${persona}\n\n主人話：${question}` : question;
+  const baseInstruction = '請用自然地道嘅香港廣東話口語簡短回答（盡量控制在60字以內），唔好用Markdown符號或表情符號。';
+  const promptText = persona
+    ? `${persona}\n${baseInstruction}\n\n主人話：${question}`
+    : `${baseInstruction}\n\n問題：${question}`;
+
   let replyText = '';
   let lastErr = '';
   let llmProvider = '';
 
   // =========================================================
-  // 階段 A：純 Google Gemini 最新一代雙模型接力（完全不耗 Groq 額度）
+  // 階段 A：最新現役模型接力（極速 Flash 優先 + Gemma 備援）
   // =========================================================
-  const geminiModels = ['gemma-4-31b-it'];
-  for (const gemModel of geminiModels) {
+  const geminiModels = [
+    //{ name: 'gemini-3.5-flash-lite', timeout: 6000 },
+    //{ name: 'gemini-3.8-flash', timeout: 6500 },
+    { name: 'gemma-4-31b-it', timeout: 20000 }
+  ];
+
+  for (const item of geminiModels) {
     try {
-      const llmPath = ['', 'v1beta', 'models', `${gemModel}:generateContent`].join('/');
+      const llmPath = ['', 'v1beta', 'models', `${item.name}:generateContent`].join('/');
       const llmUrl = `https://${gHost}${llmPath}?key=${encodeURIComponent(geminiKey)}`;
 
       const llmResp = await fetch(llmUrl, {
@@ -42,10 +70,10 @@ export default async function handler(req, res) {
           contents: [{ parts: [{ text: promptText }] }],
           generationConfig: {
             temperature: 0.7,
-            maxOutputTokens: 500
+            maxOutputTokens: 300
           }
         }),
-        signal: AbortSignal.timeout(8000)
+        signal: AbortSignal.timeout(item.timeout)
       });
 
       if (llmResp.ok) {
@@ -54,25 +82,26 @@ export default async function handler(req, res) {
         const textPart = parts.find((p) => p.text && !p.thought) || parts[parts.length - 1];
         replyText = naturalizeCantonese(textPart?.text || '');
         if (replyText) {
-          llmProvider = `Google-${gemModel}`;
+          llmProvider = `Google-${item.name}`;
           break;
         }
       } else {
         const errTxt = await llmResp.text();
-        lastErr += `Google-${gemModel}(${llmResp.status}:${errTxt.slice(0, 100)}) `;
-        console.error(`❌ Google ${gemModel} 失敗:`, llmResp.status, errTxt.slice(0, 200));
+        lastErr += `${item.name}(HTTP ${llmResp.status}:${errTxt.slice(0, 100)}) | `;
+        console.error(`❌ Google ${item.name} 失敗:`, llmResp.status, errTxt.slice(0, 200));
       }
     } catch (err) {
-      lastErr += `Google-${gemModel}(${err.message}) `;
-      console.error(`❌ Google ${gemModel} 異常:`, err.message);
+      lastErr += `${item.name}(${err.name}:${err.message}) | `;
+      console.error(`❌ Google ${item.name} 異常:`, err.name, err.message);
     }
   }
 
   if (!replyText) {
+    console.error('❌ 所有模型均失敗，回傳 502:', lastErr);
     return res.status(502).json({ error: 'Google Gemini 模型均失敗', detail: lastErr });
   }
 
-  console.log(`✅ 本次對話使用模型: ${llmProvider}`);
+  console.log(`✅ 本次對話使用模型: ${llmProvider} | 回覆: ${replyText}`);
   res.setHeader('X-LLM-Provider', llmProvider);
   res.setHeader('X-Reply-Text', encodeURIComponent(replyText));
 
@@ -89,44 +118,59 @@ export default async function handler(req, res) {
   // =========================================================
   try {
     const tts = new EdgeTTS();
-    await tts.synthesize(cleanTtsText, 'zh-HK-HiuMaanNeural', {
-      rate: '-4%',
-      volume: '+0%',
-      pitch: '+0Hz'
-    });
+    await Promise.race([
+      tts.synthesize(cleanTtsText, 'zh-HK-HiuMaanNeural', {
+        rate: '-4%',
+        volume: '+0%',
+        pitch: '+0Hz'
+      }),
+      new Promise((_, reject) => setTimeout(() => reject(new Error('EdgeTTS Timeout')), 4500))
+    ]);
+
     const buf = tts.toBuffer();
     if (buf && buf.length > 100) {
       audioBuffer = buf;
       ttsProvider = 'Edge-TTS-HiuMaan';
     }
   } catch (edgeErr) {
-    console.error('EdgeTTS 失敗，切換備援:', edgeErr.message);
+    console.error('⚠️ EdgeTTS 失敗，切換備援:', edgeErr.message);
   }
 
   // =========================================================
-  // 階段 B2：備援通道（若 Vercel IP 被微軟擋下，改用 Google 粵語 TTS）
+  // 階段 B2：備援通道（Google 粵語 TTS，自動分段拼接防止長句報錯）
   // =========================================================
   if (!audioBuffer) {
     try {
       const gTtsHost = ['translate', 'googleapis', 'com'].join('.');
-      const gTtsUrl = `https://${gTtsHost}/translate_tts?ie=UTF-8&q=${encodeURIComponent(cleanTtsText)}&tl=yue&client=tw-ob`;
-      const gResp = await fetch(gTtsUrl, {
-        headers: {
-          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
-        },
-        signal: AbortSignal.timeout(5000)
-      });
+      const chunks = splitTextForTts(cleanTtsText, 160);
+      const audioBuffers = [];
 
-      if (gResp.ok) {
-        const arrayBuf = await gResp.arrayBuffer();
-        const buf = Buffer.from(arrayBuf);
-        if (buf.length > 100) {
-          audioBuffer = buf;
-          ttsProvider = 'Google-Yue-TTS';
+      for (const chunk of chunks) {
+        const gTtsUrl = `https://${gTtsHost}/translate_tts?ie=UTF-8&q=${encodeURIComponent(chunk)}&tl=yue&client=tw-ob`;
+        const gResp = await fetch(gTtsUrl, {
+          headers: {
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
+          },
+          signal: AbortSignal.timeout(4000)
+        });
+
+        if (gResp.ok) {
+          const arrayBuf = await gResp.arrayBuffer();
+          const buf = Buffer.from(arrayBuf);
+          if (buf.length > 100) {
+            audioBuffers.push(buf);
+          }
+        } else {
+          console.error('⚠️ Google TTS 分段失敗:', gResp.status);
         }
       }
+
+      if (audioBuffers.length > 0) {
+        audioBuffer = Buffer.concat(audioBuffers);
+        ttsProvider = 'Google-Yue-TTS';
+      }
     } catch (gErr) {
-      console.error('備援 TTS 亦失敗:', gErr.message);
+      console.error('❌ 備援 TTS 亦失敗:', gErr.message);
     }
   }
 
