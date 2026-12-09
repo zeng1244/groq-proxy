@@ -5,6 +5,7 @@ function naturalizeCantonese(text) {
     .replace(/係你身邊/g, '喺你身邊')
     .replace(/係度/g, '喺度')
     .replace(/係屋企/g, '喺屋企')
+    .replace(/<think>[\s\S]*?<\/think>/g, '') // 過濾可能出現的思考標籤
     .replace(/[*#_~`]/g, '')
     .trim();
 }
@@ -35,12 +36,14 @@ export default async function handler(req, res) {
   if (!question) return res.status(400).json({ error: '缺少問題內容' });
 
   const geminiKey = process.env.GEMINI_API_KEY;
-  if (!geminiKey) {
-    return res.status(500).json({ error: 'Vercel 環境變數缺少 GEMINI_API_KEY' });
+  const groqKey = process.env.GROQ_API_KEY;
+
+  if (!geminiKey && !groqKey) {
+    return res.status(500).json({ error: 'Vercel 環境變數缺少 GEMINI_API_KEY 或 GROQ_API_KEY' });
   }
 
   const gHost = ['generativelanguage', 'googleapis', 'com'].join('.');
-  const baseInstruction = '請用自然地道嘅香港廣東話口語簡短回答（盡量控制在60字以內），唔好用Markdown符號或表情符號。';
+  const baseInstruction = '請用自然地道嘅香港廣東話口語回答（嚴格控制在150字以內），直接講重點，唔好用Markdown符號或表情符號。';
   const promptText = persona
     ? `${persona}\n${baseInstruction}\n\n主人話：${question}`
     : `${baseInstruction}\n\n問題：${question}`;
@@ -50,56 +53,104 @@ export default async function handler(req, res) {
   let llmProvider = '';
 
   // =========================================================
-  // 階段 A：最新現役模型接力（極速 Flash 優先 + Gemma 備援）
+  // 階段 A1：Google Gemini 極速通道（優先用 3.5-flash-lite 並強制關閉思考）
   // =========================================================
-  const geminiModels = [
-    { name: 'gemini-3.8-flash', timeout: 30000 },
-    //{ name: 'gemini-3.5-flash-lite', timeout: 6000 },
-    
-    //{ name: 'gemma-4-31b-it', timeout: 20000 }
-  ];
+  if (geminiKey) {
+    const geminiModels = [
+      { name: 'gemini-3.5-flash-lite', timeout: 8000 },
+      { name: 'gemini-3.8-flash', timeout: 8000 }
+    ];
 
-  for (const item of geminiModels) {
-    try {
-      const llmPath = ['', 'v1beta', 'models', `${item.name}:generateContent`].join('/');
-      const llmUrl = `https://${gHost}${llmPath}?key=${encodeURIComponent(geminiKey)}`;
+    for (const item of geminiModels) {
+      try {
+        const llmPath = ['', 'v1beta', 'models', `${item.name}:generateContent`].join('/');
+        const llmUrl = `https://${gHost}${llmPath}?key=${encodeURIComponent(geminiKey)}`;
 
-      const llmResp = await fetch(llmUrl, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          contents: [{ parts: [{ text: promptText }] }],
-          generationConfig: {
-            temperature: 0.7,
-            maxOutputTokens: 300
+        const llmResp = await fetch(llmUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            contents: [{ parts: [{ text: promptText }] }],
+            generationConfig: {
+              temperature: 0.7,
+              maxOutputTokens: 350,
+              thinkingConfig: {
+                thinkingBudget: 0 // 強制關閉深度思考，確保 1 秒內秒回
+              }
+            }
+          }),
+          signal: AbortSignal.timeout(item.timeout)
+        });
+
+        if (llmResp.ok) {
+          const llmData = await llmResp.json();
+          const parts = llmData?.candidates?.[0]?.content?.parts || [];
+          const textPart = parts.find((p) => p.text && !p.thought) || parts[parts.length - 1];
+          replyText = naturalizeCantonese(textPart?.text || '');
+          if (replyText) {
+            llmProvider = `Google-${item.name}`;
+            break;
           }
-        }),
-        signal: AbortSignal.timeout(item.timeout)
-      });
-
-      if (llmResp.ok) {
-        const llmData = await llmResp.json();
-        const parts = llmData?.candidates?.[0]?.content?.parts || [];
-        const textPart = parts.find((p) => p.text && !p.thought) || parts[parts.length - 1];
-        replyText = naturalizeCantonese(textPart?.text || '');
-        if (replyText) {
-          llmProvider = `Google-${item.name}`;
-          break;
+        } else {
+          const errTxt = await llmResp.text();
+          lastErr += `${item.name}(HTTP ${llmResp.status}:${errTxt.slice(0, 100)}) | `;
+          console.error(`⚠️ Google ${item.name} 失敗:`, llmResp.status, errTxt.slice(0, 200));
         }
-      } else {
-        const errTxt = await llmResp.text();
-        lastErr += `${item.name}(HTTP ${llmResp.status}:${errTxt.slice(0, 100)}) | `;
-        console.error(`❌ Google ${item.name} 失敗:`, llmResp.status, errTxt.slice(0, 200));
+      } catch (err) {
+        lastErr += `${item.name}(${err.name}:${err.message}) | `;
+        console.error(`⚠️ Google ${item.name} 異常:`, err.name, err.message);
       }
-    } catch (err) {
-      lastErr += `${item.name}(${err.name}:${err.message}) | `;
-      console.error(`❌ Google ${item.name} 異常:`, err.name, err.message);
+    }
+  }
+
+  // =========================================================
+  // 階段 A2：Groq 雙引擎極速備援（當 Google 503 高負載或限流時自動接手）
+  // =========================================================
+  if (!replyText && groqKey) {
+    const groqHost = ['api', 'groq', 'com'].join('.');
+    const groqUrl = `https://${groqHost}/openai/v1/chat/completions`;
+    const groqModels = ['qwen/qwen3-32b', 'llama-3.3-70b-versatile'];
+
+    for (const gModel of groqModels) {
+      try {
+        const groqResp = await fetch(groqUrl, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${groqKey}`
+          },
+          body: JSON.stringify({
+            model: gModel,
+            messages: [{ role: 'user', content: promptText }],
+            temperature: 0.7,
+            max_tokens: 350
+          }),
+          signal: AbortSignal.timeout(6000)
+        });
+
+        if (groqResp.ok) {
+          const groqData = await groqResp.json();
+          const rawText = groqData?.choices?.[0]?.message?.content || '';
+          replyText = naturalizeCantonese(rawText);
+          if (replyText) {
+            llmProvider = `Groq-${gModel}`;
+            break;
+          }
+        } else {
+          const gErr = await groqResp.text();
+          lastErr += `Groq-${gModel}(HTTP ${groqResp.status}:${gErr.slice(0, 100)}) | `;
+          console.error(`⚠️ Groq ${gModel} 失敗:`, groqResp.status, gErr.slice(0, 200));
+        }
+      } catch (err) {
+        lastErr += `Groq-${gModel}(${err.name}:${err.message}) | `;
+        console.error(`⚠️ Groq ${gModel} 異常:`, err.name, err.message);
+      }
     }
   }
 
   if (!replyText) {
     console.error('❌ 所有模型均失敗，回傳 502:', lastErr);
-    return res.status(502).json({ error: 'Google Gemini 模型均失敗', detail: lastErr });
+    return res.status(502).json({ error: '所有 AI 模型均失敗', detail: lastErr });
   }
 
   console.log(`✅ 本次對話使用模型: ${llmProvider} | 回覆: ${replyText}`);
