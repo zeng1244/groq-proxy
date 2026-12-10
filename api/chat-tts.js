@@ -31,11 +31,12 @@ function splitTextForTts(text, maxLen = 160) {
 export default async function handler(req, res) {
   if (req.method !== 'POST') return res.status(405).send('Method Not Allowed');
 
-  const { question, persona } = req.body || {};
+  // 接收 ESP32 SD 卡傳過來的 history 陣列與金鑰
+  const { question, persona, groqKey: clientGroqKey, history = [] } = req.body || {};
   if (!question) return res.status(400).json({ error: '缺少問題內容' });
 
   const geminiKey = process.env.GEMINI_API_KEY;
-  const groqKey = process.env.GROQ_API_KEY || process.env.GROQ_KEY || '';
+  const groqKey = process.env.GROQ_API_KEY || process.env.GROQ_KEY || clientGroqKey || '';
 
   if (!geminiKey && !groqKey) {
     return res.status(500).json({ error: 'Vercel 環境變數缺少 GEMINI_API_KEY 或 GROQ_API_KEY' });
@@ -43,21 +44,36 @@ export default async function handler(req, res) {
 
   const gHost = ['generativelanguage', 'googleapis', 'com'].join('.');
   const baseInstruction = '請用自然地道嘅香港廣東話口語回答（嚴格控制在150字以內），直接講重點，唔好用Markdown符號或表情符號。';
-  const promptText = persona
-    ? `${persona}\n${baseInstruction}\n\n主人話：${question}`
-    : `${baseInstruction}\n\n問題：${question}`;
+  const systemPrompt = persona ? `${persona}\n${baseInstruction}` : baseInstruction;
+
+  // 過濾並整理歷史記憶格式
+  const validHistory = Array.isArray(history)
+    ? history.filter((m) => m && (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string')
+    : [];
 
   let replyText = '';
   let lastErr = '';
   let llmProvider = '';
 
   // =========================================================
-  // 階段 A1：Google Gemini 雙模型接力（保留預設思考模式）
+  // 階段 A1：Google Gemini 雙模型接力（保留預設思考模式 + 多輪歷史記憶）
   // =========================================================
   if (geminiKey) {
     const geminiModels = [
       { name: 'gemini-3.5-flash-lite', timeout: 8000 },
       { name: 'gemini-3.8-flash', timeout: 10000 }
+    ];
+
+    // 組裝 Gemini 專屬的多輪對話格式（user / model 交替）
+    const geminiContents = [
+      ...validHistory.map((m) => ({
+        role: m.role === 'assistant' ? 'model' : 'user',
+        parts: [{ text: m.content }]
+      })),
+      {
+        role: 'user',
+        parts: [{ text: persona ? `主人話：${question}` : question }]
+      }
     ];
 
     for (const item of geminiModels) {
@@ -69,7 +85,8 @@ export default async function handler(req, res) {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            contents: [{ parts: [{ text: promptText }] }],
+            systemInstruction: { parts: [{ text: systemPrompt }] },
+            contents: geminiContents,
             generationConfig: {
               temperature: 0.7,
               maxOutputTokens: 350
@@ -100,12 +117,22 @@ export default async function handler(req, res) {
   }
 
   // =========================================================
-  // 階段 A2：Groq 雙模型極速備援（Qwen3-32B 保留思考 + Llama-3.3-70B）
+  // 階段 A2：Groq 雙模型極速備援（Qwen3-32B 保留思考 + Llama-3.3-70B + 多輪歷史記憶）
   // =========================================================
   if (!replyText && groqKey) {
     const groqHost = ['api', 'groq', 'com'].join('.');
     const groqUrl = `https://${groqHost}/openai/v1/chat/completions`;
     const groqModels = ['qwen/qwen3-32b', 'llama-3.3-70b-versatile'];
+
+    // 組裝 OpenAI / Groq 專屬的多輪對話格式
+    const groqMessages = [
+      { role: 'system', content: systemPrompt },
+      ...validHistory.map((m) => ({
+        role: m.role,
+        content: m.content
+      })),
+      { role: 'user', content: persona ? `主人話：${question}` : question }
+    ];
 
     for (const gModel of groqModels) {
       try {
@@ -117,7 +144,7 @@ export default async function handler(req, res) {
           },
           body: JSON.stringify({
             model: gModel,
-            messages: [{ role: 'user', content: promptText }],
+            messages: groqMessages,
             temperature: 0.7,
             max_tokens: 800
           }),
@@ -149,7 +176,7 @@ export default async function handler(req, res) {
     return res.status(502).json({ error: '所有 AI 模型均失敗', detail: lastErr });
   }
 
-  console.log(`✅ 本次對話使用模型: ${llmProvider} | 回覆: ${replyText}`);
+  console.log(`✅ 本次對話使用模型: ${llmProvider} (記憶條數: ${validHistory.length}) | 回覆: ${replyText}`);
   res.setHeader('X-LLM-Provider', llmProvider);
   res.setHeader('X-Reply-Text', encodeURIComponent(replyText));
 
@@ -187,7 +214,7 @@ export default async function handler(req, res) {
   // =========================================================
   // 階段 B2：備援通道（Google 粵語 TTS，自動分段拼接防止長句報錯）
   // =========================================================
-  if (!audioBuffer) {
+ /* if (!audioBuffer) {
     try {
       const gTtsHost = ['translate', 'googleapis', 'com'].join('.');
       const chunks = splitTextForTts(cleanTtsText, 160);
@@ -231,3 +258,4 @@ export default async function handler(req, res) {
 
   return res.status(500).json({ error: '所有語音合成通道均失敗' });
 }
+*/
