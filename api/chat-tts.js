@@ -1,31 +1,10 @@
 import { EdgeTTS } from '@andresaya/edge-tts';
 
-function naturalizeCantonese(text) {
+function cleanResponseText(text) {
   return text
     .replace(/<think>[\s\S]*?<\/think>/g, '')
-    .replace(/係你身邊/g, '喺你身邊')
-    .replace(/係度/g, '喺度')
-    .replace(/係屋企/g, '喺屋企')
     .replace(/[*#_~`]/g, '')
     .trim();
-}
-
-function splitTextForTts(text, maxLen = 160) {
-  const chunks = [];
-  let current = '';
-  const sentences = text.split(/([，。！？；、,.!?;])/);
-
-  for (const part of sentences) {
-    if (!part) continue;
-    if ((current + part).length <= maxLen) {
-      current += part;
-    } else {
-      if (current.trim()) chunks.push(current.trim());
-      current = part.length > maxLen ? part.slice(0, maxLen) : part;
-    }
-  }
-  if (current.trim()) chunks.push(current.trim());
-  return chunks.length > 0 ? chunks : [text.slice(0, maxLen)];
 }
 
 export default async function handler(req, res) {
@@ -42,8 +21,9 @@ export default async function handler(req, res) {
   }
 
   const gHost = ['generativelanguage', 'googleapis', 'com'].join('.');
-  const baseInstruction = '請用自然地道嘅香港廣東話口語回答（嚴格控制在150字以內），直接講重點，唔好用Markdown符號或表情符號。';
-  const systemPrompt = persona ? `${persona}\n${baseInstruction}` : baseInstruction;
+  const systemPrompt = persona
+    ? `${persona}\n請用自然地道嘅香港廣東話口語回答，嚴格控制在150字以內，唔好用任何符號。`
+    : '請用斯文溫柔嘅香港廣東話口語回答，嚴格控制在150字以內。';
 
   const validHistory = Array.isArray(history)
     ? history.filter((m) => m && (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string')
@@ -69,7 +49,7 @@ export default async function handler(req, res) {
       })),
       {
         role: 'user',
-        parts: [{ text: persona ? `主人話：${question}` : question }]
+        parts: [{ text: question }]
       }
     ];
 
@@ -96,7 +76,7 @@ export default async function handler(req, res) {
           const llmData = await llmResp.json();
           const parts = llmData?.candidates?.[0]?.content?.parts || [];
           const textPart = parts.find((p) => p.text && !p.thought) || parts[parts.length - 1];
-          replyText = naturalizeCantonese(textPart?.text || '');
+          replyText = cleanResponseText(textPart?.text || '');
           if (replyText) {
             llmProvider = `Google-${item.name}`;
             break;
@@ -127,7 +107,7 @@ export default async function handler(req, res) {
         role: m.role,
         content: m.content
       })),
-      { role: 'user', content: persona ? `主人話：${question}` : question }
+      { role: 'user', content: question }
     ];
 
     for (const gModel of groqModels) {
@@ -150,7 +130,7 @@ export default async function handler(req, res) {
         if (groqResp.ok) {
           const groqData = await groqResp.json();
           const rawText = groqData?.choices?.[0]?.message?.content || '';
-          replyText = naturalizeCantonese(rawText);
+          replyText = cleanResponseText(rawText);
           if (replyText) {
             llmProvider = `Groq-${gModel}`;
             break;
@@ -185,67 +165,30 @@ export default async function handler(req, res) {
   let ttsProvider = '';
 
   // =========================================================
-  // 階段 B1：優先嘗試微軟 Edge-TTS（香港粵語 HiuMaanNeural）
+  // 階段 B1：微軟 Edge-TTS（香港粵語 HiuMaanNeural，含自動重試 1 次）
   // =========================================================
-  try {
-    const tts = new EdgeTTS();
-    await Promise.race([
-      tts.synthesize(cleanTtsText, 'zh-HK-HiuMaanNeural', {
-        rate: '-2%',
-        volume: '+0%',
-        pitch: '+6Hz'
-      }),
-      new Promise((_, reject) => setTimeout(() => reject(new Error('EdgeTTS Timeout')), 7000))
-    ]);
-
-    const buf = tts.toBuffer();
-    if (buf && buf.length > 100) {
-      audioBuffer = buf;
-      ttsProvider = 'Edge-TTS-HiuMaan';
-    }
-  } catch (edgeErr) {
-    console.error('⚠️ EdgeTTS 失敗，切換備援:', edgeErr.message);
-  }
-
-  // =========================================================
-  // 階段 B2：備援通道（Google 粵語 TTS，已註解停用）
-  // =========================================================
-  /*
-  if (!audioBuffer) {
+  for (let attempt = 1; attempt <= 2; attempt++) {
     try {
-      const gTtsHost = ['translate', 'googleapis', 'com'].join('.');
-      const chunks = splitTextForTts(cleanTtsText, 160);
-      const audioBuffers = [];
+      const tts = new EdgeTTS();
+      await Promise.race([
+        tts.synthesize(cleanTtsText, 'zh-HK-HiuMaanNeural', {
+          rate: '-2%',
+          volume: '+0%',
+          pitch: '+6Hz'
+        }),
+        new Promise((_, reject) => setTimeout(() => reject(new Error('EdgeTTS Timeout')), 6000))
+      ]);
 
-      for (const chunk of chunks) {
-        const gTtsUrl = `https://${gTtsHost}/translate_tts?ie=UTF-8&q=${encodeURIComponent(chunk)}&tl=yue&client=tw-ob`;
-        const gResp = await fetch(gTtsUrl, {
-          headers: {
-            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
-          },
-          signal: AbortSignal.timeout(4000)
-        });
-
-        if (gResp.ok) {
-          const arrayBuf = await gResp.arrayBuffer();
-          const buf = Buffer.from(arrayBuf);
-          if (buf.length > 100) {
-            audioBuffers.push(buf);
-          }
-        } else {
-          console.error('⚠️ Google TTS 分段失敗:', gResp.status);
-        }
+      const buf = tts.toBuffer();
+      if (buf && buf.length > 100) {
+        audioBuffer = buf;
+        ttsProvider = `Edge-TTS-HiuMaan-Try${attempt}`;
+        break;
       }
-
-      if (audioBuffers.length > 0) {
-        audioBuffer = Buffer.concat(audioBuffers);
-        ttsProvider = 'Google-Yue-TTS';
-      }
-    } catch (gErr) {
-      console.error('❌ 備援 TTS 亦失敗:', gErr.message);
+    } catch (edgeErr) {
+      console.error(`⚠️ EdgeTTS 第 ${attempt} 次失敗:`, edgeErr.message);
     }
   }
-  */
 
   if (audioBuffer) {
     res.setHeader('Content-Type', 'audio/mpeg');
@@ -254,6 +197,5 @@ export default async function handler(req, res) {
     return res.status(200).send(audioBuffer);
   }
 
-  return res.status(500).json({ error: '所有語音合成通道均失敗' });
+  return res.status(500).json({ error: '語音合成通道失敗' });
 }
-
