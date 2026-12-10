@@ -66,7 +66,7 @@ export default async function handler(req, res) {
             contents: geminiContents,
             generationConfig: {
               temperature: 0.8,
-              maxOutputTokens: 1200
+              maxOutputTokens: 1000
             }
           }),
           signal: AbortSignal.timeout(item.timeout)
