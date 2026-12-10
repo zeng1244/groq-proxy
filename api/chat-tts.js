@@ -65,8 +65,8 @@ export default async function handler(req, res) {
             systemInstruction: { parts: [{ text: systemPrompt }] },
             contents: geminiContents,
             generationConfig: {
-              temperature: 0.7,
-              maxOutputTokens: 350
+              temperature: 0.8,
+              maxOutputTokens: 1200
             }
           }),
           signal: AbortSignal.timeout(item.timeout)
